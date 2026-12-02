@@ -1,11 +1,9 @@
 import numpy as np
 from datetime import datetime as dt
 import warnings
-from numba.core.registry import CPUDispatcher
 from typing import Callable
 
 from mga.commons.types import npint, npfloat
-from mga.commons.numba_overload import njit
 import mga.utils.termination as term
 from mga.utils import typing
 from mga.problem_definition import OptimizationProblem
@@ -574,7 +572,7 @@ class MGAProblem:
         self._update_parent_size()
 
     def _init_population_container(self) -> None:
-        """Instantiates the Population jitclass and binds problem, settings & hyperparameters."""
+        """Instantiates the Population container and binds problem, settings & hyperparameters."""
         self.population = Population(
             num_niches=self.num_niches,
             pop_size=self.pop_size,
@@ -846,25 +844,14 @@ class MGAProblem:
         return points.astype(npfloat)
 
     def _run_iteration(self):
-        """
-        Dispatcher method.
-        Runs one iteration using the fastest available path.
-        """
-        if self._can_use_fast_path:
-            _njit_iteration_loop(
-                self.population,
-                self.evaluator,
-                self.problem.objective,
-                self.problem.fargs,
-            )
-        else:
-            _python_iteration_loop(
-                self.population,
-                self.evaluator,
-                self.problem.objective,
-                self.problem.fargs,
-                self.problem.fkwargs
-            )
+        """Executes one generation of the MGA optimization loop."""
+        self.population.dither_probabilities()
+        self.population.select_parents()
+        self.population.generate_offspring()
+        self._evaluate_points()
+        self.population.evaluate_fitness()
+        self.population.track_optima()
+        self.population.evaluate_diversity()
 
     def _evaluate_points(self):
         if self._can_use_fast_path:
@@ -955,39 +942,3 @@ class MGAProblem:
             termination_handler = term.MultiConvergence([term.Maxiter(self.max_iter), convergence_criteria])
 
         return termination_handler
-
-
-def _python_iteration_loop(
-    population: Population,
-    eval_func: Callable,
-    objective_func: Callable,
-    fargs: tuple,
-    fkwargs: dict,
-) -> None:
-    """
-    The fallback "slow path" for non-jitted objectives or
-    objectives with fargs/fkwargs.
-    """
-    population.dither_probabilities()
-    population.select_parents()
-    population.generate_offspring()
-    eval_func(population, objective_func, fargs, fkwargs)
-    population.evaluate_fitness()  # TODO: hooks for termination
-    population.track_optima()
-    population.evaluate_diversity()  # TODO: hooks for termination
-
-
-@njit
-def _njit_iteration_loop(
-    population: Population,
-    eval_func: CPUDispatcher,
-    objective_func: CPUDispatcher,
-    fargs: tuple,
-) -> None:
-    population.dither_probabilities()
-    population.select_parents()
-    population.generate_offspring()
-    eval_func(population, objective_func, fargs)
-    population.evaluate_fitness()  # TODO: hooks for termination
-    population.track_optima()
-    population.evaluate_diversity()  # TODO: hooks for termination

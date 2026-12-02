@@ -158,160 +158,133 @@ def construct_njit_eval_func(  # noqa: C901
     constraints: bool,
     return_scaled: bool,
     parallelize: bool,
-) -> CPUDispatcher:
+) -> Callable:
     """
-    Constructs the appropriate evaluation function based on problem properties.
+    Constructs the appropriate Numba-accelerated evaluation function based on problem properties.
+    Returns a thin Python wrapper that unpacks arrays from Population into the @njit kernel.
     """
     if vectorized and constraints and return_scaled:
         @njit(parallel=parallelize)
-        def _evaluator(population: Population, objective_func: CPUDispatcher, fargs: tuple):
-            """
-            Evaluates a vectorized objective function that returns obj_vals, violation_vals.
-            """
-            num_niches, pop_size, ndim = population.points.shape
+        def _kernel(points, raw_objectives, violations, penalized_objectives, scaled_points, violation_factor, objective_func, fargs):
+            num_niches, pop_size, ndim = points.shape
             N = num_niches * pop_size
-            flat_points = population.points.reshape((N, ndim))
-            raw_objectives, violations, scaled_points = objective_func(flat_points, *fargs)
+            flat_points = points.reshape((N, ndim))
+            raw_obj, viol, sp = objective_func(flat_points, *fargs)
 
             for idx in prange(N):
                 i = idx // pop_size
                 j = idx % pop_size
-                population.raw_objectives[i, j] = raw_objectives[idx]
-                population.violations[i, j] = violations[idx]
-                population.scaled_points[i, j, :] = scaled_points[idx, :]
-
-                population.penalized_objectives[i, j] = (
-                    raw_objectives[idx] + violations[idx] * population.violation_factor
-                )
+                raw_objectives[i, j] = raw_obj[idx]
+                violations[i, j] = viol[idx]
+                scaled_points[i, j, :] = sp[idx, :]
+                penalized_objectives[i, j] = raw_obj[idx] + viol[idx] * violation_factor
 
     elif vectorized and not constraints and return_scaled:
         @njit(parallel=parallelize)
-        def _evaluator(population: Population, objective_func: CPUDispatcher, fargs: tuple):
-            """
-            Evaluates a vectorized objective function that returns only obj_vals.
-            """
-            num_niches, pop_size, ndim = population.points.shape
+        def _kernel(points, raw_objectives, violations, penalized_objectives, scaled_points, violation_factor, objective_func, fargs):
+            num_niches, pop_size, ndim = points.shape
             N = num_niches * pop_size
-            flat_points = population.points.reshape((N, ndim))
-            raw_objectives, scaled_points = objective_func(flat_points, *fargs)
+            flat_points = points.reshape((N, ndim))
+            raw_obj, sp = objective_func(flat_points, *fargs)
 
             for idx in prange(N):
                 i = idx // pop_size
                 j = idx % pop_size
-                population.raw_objectives[i, j] = raw_objectives[idx]
-                population.scaled_points[i, j, :] = scaled_points[idx, :]
-
-                population.penalized_objectives[i, j] = raw_objectives[idx]
+                raw_objectives[i, j] = raw_obj[idx]
+                scaled_points[i, j, :] = sp[idx, :]
+                penalized_objectives[i, j] = raw_obj[idx]
 
     elif not vectorized and constraints and return_scaled:
         @njit(parallel=parallelize)
-        def _evaluator(population: Population, objective_func: CPUDispatcher, fargs: tuple):
-            """
-            Evaluates a scalar objective function that returns obj_val, violation_val.
-            """
-            num_niches, pop_size, ndim = population.points.shape
+        def _kernel(points, raw_objectives, violations, penalized_objectives, scaled_points, violation_factor, objective_func, fargs):
+            num_niches, pop_size, ndim = points.shape
             N = num_niches * pop_size
             for idx in prange(N):
                 i = idx // pop_size
                 j = idx % pop_size
-                raw_obj, viol, sp = objective_func(population.points[i, j], *fargs)
-                population.raw_objectives[i, j] = raw_obj
-                population.violations[i, j] = viol
-                population.scaled_points[i, j, :] = sp
-
-                population.penalized_objectives[i, j] = (
-                    population.raw_objectives[i, j] + population.violations[i, j] * population.violation_factor
-                )
+                raw_obj, viol, sp = objective_func(points[i, j], *fargs)
+                raw_objectives[i, j] = raw_obj
+                violations[i, j] = viol
+                scaled_points[i, j, :] = sp
+                penalized_objectives[i, j] = raw_obj + viol * violation_factor
 
     elif not vectorized and not constraints and return_scaled:
         @njit(parallel=parallelize)
-        def _evaluator(population: Population, objective_func: CPUDispatcher, fargs: tuple):
-            """
-            Evaluates a scalar objective function that returns only obj_val.
-            """
-            num_niches, pop_size, ndim = population.points.shape
+        def _kernel(points, raw_objectives, violations, penalized_objectives, scaled_points, violation_factor, objective_func, fargs):
+            num_niches, pop_size, ndim = points.shape
             N = num_niches * pop_size
             for idx in prange(N):
                 i = idx // pop_size
                 j = idx % pop_size
-                raw_obj, sp = objective_func(population.points[i, j], *fargs)
-                population.raw_objectives[i, j] = raw_obj
-                population.scaled_points[i, j, :] = sp
-
-                population.penalized_objectives[i, j] = population.raw_objectives[i, j]
+                raw_obj, sp = objective_func(points[i, j], *fargs)
+                raw_objectives[i, j] = raw_obj
+                scaled_points[i, j, :] = sp
+                penalized_objectives[i, j] = raw_obj
 
     elif vectorized and constraints and not return_scaled:
         @njit(parallel=parallelize)
-        def _evaluator(population: Population, objective_func: CPUDispatcher, fargs: tuple):
-            """
-            Evaluates a vectorized objective function that returns obj_vals, violation_vals.
-            """
-            num_niches, pop_size, ndim = population.points.shape
+        def _kernel(points, raw_objectives, violations, penalized_objectives, scaled_points, violation_factor, objective_func, fargs):
+            num_niches, pop_size, ndim = points.shape
             N = num_niches * pop_size
-            flat_points = population.points.reshape((N, ndim))
-            raw_objectives, violations = objective_func(flat_points, *fargs)
+            flat_points = points.reshape((N, ndim))
+            raw_obj, viol = objective_func(flat_points, *fargs)
 
             for idx in prange(N):
                 i = idx // pop_size
                 j = idx % pop_size
-                population.raw_objectives[i, j] = raw_objectives[idx]
-                population.violations[i, j] = violations[idx]
-
-                population.penalized_objectives[i, j] = (
-                    raw_objectives[idx] + violations[idx] * population.violation_factor
-                )
+                raw_objectives[i, j] = raw_obj[idx]
+                violations[i, j] = viol[idx]
+                penalized_objectives[i, j] = raw_obj[idx] + viol[idx] * violation_factor
 
     elif vectorized and not constraints and not return_scaled:
         @njit(parallel=parallelize)
-        def _evaluator(population: Population, objective_func: CPUDispatcher, fargs: tuple):
-            """
-            Evaluates a vectorized objective function that returns only obj_vals.
-            """
-            num_niches, pop_size, ndim = population.points.shape
+        def _kernel(points, raw_objectives, violations, penalized_objectives, scaled_points, violation_factor, objective_func, fargs):
+            num_niches, pop_size, ndim = points.shape
             N = num_niches * pop_size
-            flat_points = population.points.reshape((N, ndim))
-            raw_objectives = objective_func(flat_points, *fargs)
+            flat_points = points.reshape((N, ndim))
+            raw_obj = objective_func(flat_points, *fargs)
 
             for idx in prange(N):
                 i = idx // pop_size
                 j = idx % pop_size
-                population.raw_objectives[i, j] = raw_objectives[idx]
-
-                population.penalized_objectives[i, j] = raw_objectives[idx]
+                raw_objectives[i, j] = raw_obj[idx]
+                penalized_objectives[i, j] = raw_obj[idx]
 
     elif not vectorized and constraints and not return_scaled:
         @njit(parallel=parallelize)
-        def _evaluator(population: Population, objective_func: CPUDispatcher, fargs: tuple):
-            """
-            Evaluates a scalar objective function that returns obj_val, violation_val.
-            """
-            num_niches, pop_size, ndim = population.points.shape
+        def _kernel(points, raw_objectives, violations, penalized_objectives, scaled_points, violation_factor, objective_func, fargs):
+            num_niches, pop_size, ndim = points.shape
             N = num_niches * pop_size
             for idx in prange(N):
                 i = idx // pop_size
                 j = idx % pop_size
-
-                raw_obj, viol = objective_func(population.points[i, j], *fargs)
-                population.raw_objectives[i, j] = raw_obj
-                population.violations[i, j] = viol
-
-                population.penalized_objectives[i, j] = (
-                    population.raw_objectives[i, j] + population.violations[i, j] * population.violation_factor
-                )
+                raw_obj, viol = objective_func(points[i, j], *fargs)
+                raw_objectives[i, j] = raw_obj
+                violations[i, j] = viol
+                penalized_objectives[i, j] = raw_obj + viol * violation_factor
 
     else:  # not vectorized and not constraints and not return_scaled:
         @njit(parallel=parallelize)
-        def _evaluator(population: Population, objective_func: CPUDispatcher, fargs: tuple):
-            """
-            Evaluates a scalar objective function that returns only obj_val.
-            """
-            num_niches, pop_size, ndim = population.points.shape
+        def _kernel(points, raw_objectives, violations, penalized_objectives, scaled_points, violation_factor, objective_func, fargs):
+            num_niches, pop_size, ndim = points.shape
             N = num_niches * pop_size
             for idx in prange(N):
                 i = idx // pop_size
                 j = idx % pop_size
-                population.raw_objectives[i, j] = objective_func(population.points[i, j], *fargs)
+                raw_obj = objective_func(points[i, j], *fargs)
+                raw_objectives[i, j] = raw_obj
+                penalized_objectives[i, j] = raw_obj
 
-                population.penalized_objectives[i, j] = population.raw_objectives[i, j]
+    def _evaluator(population: Population, objective_func: CPUDispatcher, fargs: tuple):
+        _kernel(
+            population.points,
+            population.raw_objectives,
+            population.violations,
+            population.penalized_objectives,
+            population.scaled_points,
+            population.violation_factor,
+            objective_func,
+            fargs,
+        )
 
     return _evaluator
