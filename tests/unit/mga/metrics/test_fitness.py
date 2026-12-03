@@ -1,42 +1,49 @@
 import pytest
 import numpy as np
 
-from mga.commons.types import DEFAULTS
-
-FLOAT, INT = DEFAULTS
+from mga.commons.types import npfloat
 from mga.metrics import fitness as ft
 
 
-def test_evaluate_fitness_dist_to_centroids():
-    """Tests the calculation of fitness based on distance to the nearest other centroid."""
-    # This test directly checks the logic of the fitness function with 3 niches
-    # to ensure the "nearest other centroid" logic is working correctly.
-
-    # 3 niches, 2 individuals per niche, 2 dimensions
+@pytest.mark.parametrize("method,expected", [
+    (2, [[9.0, 8.0], [9.0, 8.0], [np.sqrt(106), np.sqrt(89)]]),
+    (1, [[9.0, 8.0], [9.0, 8.0], [14.0, 13.0]]),
+])
+def test_evaluate_fitness_distance(method, expected):
+    """Tests L1 and L2 distance-to-nearest-other-centroid fitness."""
     points = np.array(
-        [[[1.0, 0.0], [2.0, 0.0]], [[9.0, 0.0], [8.0, 0.0]], [[5.0, 9.0], [5.0, 8.0]]],  # Niche 0  # Niche 1  # Niche 2
-        dtype=FLOAT,
+        [[[1.0, 0.0], [2.0, 0.0]], [[9.0, 0.0], [8.0, 0.0]], [[5.0, 9.0], [5.0, 8.0]]],
+        dtype=npfloat,
     )
+    centroids = np.array([[0.0, 0.0], [10.0, 0.0], [5.0, 10.0]], dtype=npfloat)
+    raw_obj = np.zeros((3, 2), dtype=npfloat)
+    actual = np.empty((3, 2), dtype=npfloat)
 
-    centroids = np.array([[0.0, 0.0], [10.0, 0.0], [5.0, 10.0]], dtype=FLOAT)  # Centroid 0  # Centroid 1  # Centroid 2
+    ft.evaluate_fitness_distance(actual, points, centroids, raw_obj, npfloat(1.0), method, False)
+    assert np.allclose(actual, np.array(expected, dtype=npfloat))
 
-    # Pre-calculated expected fitness values
-    expected_fitness = np.array(
-        [
-            [9.0, 8.0],  # Niche 0 -> min dist to C1 or C2 is C1
-            [9.0, 8.0],  # Niche 1 -> min dist to C0 or C2 is C0
-            [np.sqrt(106), np.sqrt(89)],  # Niche 2 -> min dist to C0 or C1 (equidistant)
-        ],
-        dtype=FLOAT,
+
+def test_evaluate_fitness_distance_with_objective():
+    points = np.array([[[0.0, 0.0]], [[3.0, 0.0]]], dtype=npfloat)
+    centroids = np.array([[0.0, 0.0, 0.0], [3.0, 0.0, 4.0]], dtype=npfloat)
+    raw_obj = np.array([[0.0], [4.0]], dtype=npfloat)
+    actual = np.empty((2, 1), dtype=npfloat)
+
+    ft.evaluate_fitness_distance(actual, points, centroids, raw_obj, npfloat(1.0), 2, True)
+    assert np.allclose(actual, np.array([[5.0], [5.0]], dtype=npfloat))
+
+
+def test_evaluate_fitness_angular():
+    """Tests angular separation fitness anchored at centroid 0."""
+    # Anchor at [0, 0]; niche 1 along +x, niche 2 along +y -> orthogonal => 1 - cos(90) = 1.0
+    points = np.array(
+        [[[0.0, 0.0]], [[2.0, 0.0]], [[0.0, 2.0]]],
+        dtype=npfloat,
     )
+    centroids = np.array([[0.0, 0.0], [2.0, 0.0], [0.0, 2.0]], dtype=npfloat)
+    raw_obj = np.zeros((3, 1), dtype=npfloat)
+    actual = np.empty((3, 1), dtype=npfloat)
 
-    # Array to store the results
-    actual_fitness = np.empty_like(expected_fitness)
-
-    # Call the function to test
-    ft.evaluate_fitness_dist_to_centroids(actual_fitness, points, centroids)
-
-    # Assert that the calculated fitness is close to the expected values
-    assert np.allclose(
-        actual_fitness, expected_fitness
-    ), f"Fitness calculation is incorrect. Expected: \n{expected_fitness}\n Got: \n{actual_fitness}"
+    ft.evaluate_fitness_angular(actual, points, centroids, raw_obj, npfloat(1.0), False)
+    assert np.isclose(actual[1, 0], 1.0)
+    assert np.isclose(actual[2, 0], 1.0)

@@ -1,79 +1,92 @@
 import pytest
 import numpy as np
 
-from mga.commons.types import DEFAULTS
-
-INT, FLOAT = DEFAULTS
-import mga.population as pp  # noqa: E402
-from mga.mhmga import MGAProblem  # noqa: E402
-from mga.problem_definition import OptimizationProblem  # noqa: E402
+from mga.commons.types import npint, npfloat
+from mga.problem_definition import OptimizationProblem
+from mga.mhmga import MGAProblem
+import mga.population as pp
 
 
-class MockOptimizationProblem(OptimizationProblem):
-    def __init__(self, ndim=3, maximize=True):
-        self.ndim = ndim
-        self.lower_bounds = np.zeros(ndim, dtype=FLOAT)
-        self.upper_bounds = np.ones(ndim, dtype=FLOAT)
-        self.integrality = np.zeros(ndim, dtype=bool)
-        self.booleanality = np.zeros(ndim, dtype=bool)
-        self.known_optimum_point = np.full(ndim, 0.9, dtype=FLOAT)
-        self.known_optimum_value = -0.43 if maximize else 2.43
-        self.maximize = maximize
-
-    def re__init__(self, **kwargs):
-        if "ndim" in kwargs.keys():
-            self.ndim = kwargs["ndim"]
-            self.lower_bounds = np.zeros(self.ndim, dtype=FLOAT)
-            self.upper_bounds = np.ones(self.ndim, dtype=FLOAT)
-            self.integrality = np.zeros(self.ndim, dtype=bool)
-            self.booleanality = np.zeros(self.ndim, dtype=bool)
-            self.known_optimum_point = np.full(self.ndim, 0.9, dtype=FLOAT)
-        if "maximize" in kwargs.keys():
-            self.maximize = kwargs["maximize"]
-            self.known_optimum_value = -0.43 if self.maximize else 2.43
-
-    def evaluate(self, points):
-        # Simple evaluation: sum of squares, negated for maximization
-        objectives = 2 - np.sum(points**2, axis=1) if self.maximize else np.sum(points**2, axis=1)
-        violations = np.zeros(points.shape[0])
-        return objectives, violations
-
-    def evaluate_population(self, population):
-        for i in range(population.num_niches):
-            population.objective_values[i], population.violations[i] = self.evaluate(population.points[i])
-        population.penalized_objectives[:] = (
-            population.objective_values + population.violations * population.violation_factor
-        )
+def _sphere_maximize(points):
+    return (2.0 - np.sum(points**2, axis=1)).astype(npfloat)
 
 
-# fixtures
+def _sphere_minimize(points):
+    return np.sum(points**2, axis=1).astype(npfloat)
+
+
 @pytest.fixture
 def rng():
-    yield np.random.default_rng()
+    return np.random.default_rng(42)
 
 
-# Fixtures
 @pytest.fixture
 def mock_problem():
-    """Provides a mock OptimizationProblem instance."""
-    yield MockOptimizationProblem(ndim=3)
+    """Provides a simple vectorized maximization OptimizationProblem."""
+    return OptimizationProblem(
+        objective=_sphere_maximize,
+        bounds=(np.zeros(3, dtype=npfloat), np.ones(3, dtype=npfloat)),
+        maximize=True,
+        vectorized=True,
+        constraints=False,
+    )
+
+
+@pytest.fixture
+def min_problem():
+    """Provides a simple vectorized minimization OptimizationProblem."""
+    return OptimizationProblem(
+        objective=_sphere_minimize,
+        bounds=(np.zeros(3, dtype=npfloat), np.ones(3, dtype=npfloat)),
+        maximize=False,
+        vectorized=True,
+        constraints=False,
+    )
 
 
 @pytest.fixture
 def mga_instance(mock_problem):
-    """Provides a fresh MGAProblem instance for each test."""
-    yield MGAProblem(problem=mock_problem, random_seed=42)
+    """Provides a fresh seeded MGAProblem instance for each test."""
+    return MGAProblem(problem=mock_problem, random_seed=42)
 
 
 @pytest.fixture
 def population_instance(mock_problem, rng):
-    """Provides a Population instance for testing."""
-    population = pp.Population(
+    """Provides an initialized Population instance with 1 optimum + 1 diversity niche."""
+    pop = pp.Population(
         num_niches=2,
         pop_size=5,
         ndim=mock_problem.ndim,
-        stable_sort=False,
+        stable_sort=True,
         rng=rng,
+        include_obj_in_fitness=False,
+        niche_types=np.array([0, 2], dtype=npint),
+        niche_target_dims=np.array([-1, -1], dtype=npint),
+        niche_is_min=np.array([False, False], dtype=np.bool_),
     )
-    pp.load_problem_to_population(population, mock_problem)
-    yield population
+    pp.load_problem_to_population(pop, mock_problem)
+    pop.update_settings(
+        include_obj_in_fitness=False,
+        fitness_method=2,
+        space_scaler=np.ones((1, mock_problem.ndim), dtype=npfloat),
+        objective_scaler=1.0,
+    )
+    pop.update_hyperparameters(
+        champ_count=1,
+        elite_count=1,
+        tourn_count=3,
+        tourn_size=2,
+        mutation_prob=np.array([0.3, 0.3], dtype=npfloat),
+        mutation_sigma=np.array([0.05, 0.05], dtype=npfloat),
+        mutation_alpha=0.0,
+        crossover_prob=np.array([0.4, 0.4], dtype=npfloat),
+        niche_elitism=True,
+        noptimal_rel=0.1,
+        noptimal_abs=0.0,
+        violation_factor=1.0,
+        mutation_scaler=np.ones(mock_problem.ndim, dtype=npfloat),
+        extrema_epsilon_rel=1e-3,
+        extrema_epsilon_abs=1e-6,
+    )
+    pop.resize(parent_size=5)
+    return pop

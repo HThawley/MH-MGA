@@ -1,310 +1,116 @@
 import pytest
 import numpy as np
-import pandas as pd
-from numba import njit, int64
-from numba.types import UniTuple
-from numba.experimental import jitclass
 
+from mga.commons.types import npintp, npfloat
 from mga.operators import selection as sl
-
-
-@jitclass([("retval", int64)])
-class mock_rng1:
-    def __init__(self, n):
-        self.retval = n
-
-    def integers(self, lb, ub):
-        return self.retval
-
-
-@jitclass([("retval", int64[:]), ("calls", int64)])
-class mock_rngn:
-    def __init__(self, n):
-        self.calls = -1
-        self.retval = n
-
-    def integers(self, lb, ub):
-        self.calls += 1
-        return self.retval[self.calls]
-
-
-# fixtures
-@pytest.fixture
-def niche():
-    # [[1], [2], ..., [98], [99]]
-    yield np.arange(100).reshape(100, 1).astype(np.float64)
 
 
 @pytest.fixture
 def objective():
-    # [1, 2, 3, ..., 8, 9]
-    yield np.tile(np.arange(10), 10).astype(np.float64)
+    return np.tile(np.arange(10, dtype=npfloat), 10)
 
 
 @pytest.fixture
 def fitness():
-    # [1, 2, 3, ..., 18, 19]
-    yield np.tile(np.arange(20), 5).astype(np.float64)
+    return np.tile(np.arange(20, dtype=npfloat), 5)
 
 
 @pytest.fixture
 def is_noptimal():
-    # [False, False, ..., True, True]
-    yield np.repeat([False, True], 50)
+    return np.repeat([False, True], 50)
 
 
-# tests
-@pytest.mark.parametrize("maximize", [True, False])
-def test_select_elite(niche, objective, maximize):
-    """
-    select elite selects best 1 on objective with correct maximize logic
+def test_is_duplicate_point():
+    p1 = np.array([1.0, 2.0, 3.0], dtype=npfloat)
+    p2 = np.array([1.0 + 1e-7, 2.0, 3.0], dtype=npfloat)
+    p3 = np.array([1.01, 2.0, 3.0], dtype=npfloat)
 
-    """
-    selected = np.empty((1, 1), np.float64)
-    sl.select_elite(selected, niche, objective, maximize)
-    if maximize:
-        assert selected in range(9, 101, 10)
-    else:
-        assert selected in range(0, 101, 10)
+    assert sl.is_duplicate_point(p1, p2) is True
+    assert sl.is_duplicate_point(p1, p3) is False
 
 
 def test_stabilize_sort(objective, rng):
-    index_obj_pairs = np.vstack((np.arange(len(objective)), objective)).T
-    for i in range(10):
-        rng.shuffle(index_obj_pairs[i * 10 : (i + 1) * 10])
+    vals = objective.copy()
+    indices = np.argsort(vals)
+    sl._stabilize_sort(indices, vals)
 
-    indices = np.argsort(index_obj_pairs[:, 1])
-    sl._stabilize_sort(indices, index_obj_pairs[:, 1])
-    index_obj_pairs = index_obj_pairs[indices, :]
-
-    assert (
-        index_obj_pairs[:, 1] == np.concatenate([i * np.ones(10, float) for i in range(10)])
-    ).all(), "value sort order is bad"
-    assert (
-        index_obj_pairs[:, 0] == np.concatenate([np.arange(i, 100, 10) for i in range(10)])
-    ).all(), "duplicate values not sorted in order of appearance"
+    sorted_vals = vals[indices]
+    assert np.all(sorted_vals[:-1] <= sorted_vals[1:])
+    for v in range(10):
+        block = indices[sorted_vals == v]
+        assert np.all(block[:-1] < block[1:])
 
 
-@pytest.mark.parametrize("n", [0, 1, 5, 10])
 @pytest.mark.parametrize("maximize", [True, False])
 @pytest.mark.parametrize("stable", [True, False])
-def test_select_best(niche, objective, n, maximize, stable):
-    """
-    select best selects best n on objective with correct maximize and stable logic
+def test_selection_local(objective, rng, maximize, stable):
+    champ_count, elite_count, tourn_count = 2, 5, 8
+    out = np.empty(champ_count + elite_count + tourn_count, dtype=npintp)
+    sl.selection(out, objective, maximize, champ_count, elite_count, tourn_count, 3, len(objective), rng, stable)
 
-    triage issues with 'maximize`, 'stable', other by comparing parametrized results
-    """
-    selected = np.empty((n, niche.shape[1]), niche.dtype)
-    sl._select_best(selected, niche, objective, n, maximize, stable)
-    selected = selected.flatten()
-    if n == 0:
-        assert selected.size == 0
-        return
-    if stable:
-        if maximize:
-            # maximize=True, stable=True
-            assert (selected == np.arange(9, 101, 10)[-n:]).all(), (
-                "check if this an "
-                "issue with stable convention rather than actual stability? "
-                "`stable` only ensures stability but not the specific order"
-            )
-        else:
-            # maximize=False, stable=True
-            assert (selected == np.arange(0, 101, 10)[:n]).all()
-    else:
-        if maximize:
-            # maximize=True, stable=False
-            assert np.isin(selected, range(9, 101, 10)).all()
-        else:
-            # maximize=False, stable=False
-            assert np.isin(selected, range(0, 101, 10)).all()
-    unique, counts = np.unique(selected, return_counts=True)
-    assert counts.max() == 1, "_select_best selects duplicates"
-
-
-@pytest.mark.parametrize("n", [0, 1, 5, 49, 50, 51])
-@pytest.mark.parametrize("maximize", [True, False])
-@pytest.mark.parametrize("stable", [True, False])
-def test_select_best_with_fallback(niche, fitness, is_noptimal, objective, n, maximize, stable):
-    """
-    select best selects best n on objective with correct maximize and stable logic
-
-    triage issues with 'maximize`, 'stable', other by comparing parametrized results
-    """
-    selected = np.empty((n, niche.shape[1]), niche.dtype)
-    sl._select_best_with_fallback(selected, niche, fitness, is_noptimal, objective, n, maximize, stable)
-    selected = selected.flatten()
-    selected_idx = selected.astype(int)
-    if n == 0:
-        assert selected.size == 0
-        return
-
-    _, counts = np.unique(selected_idx, return_counts=True)
-    assert counts.max() == 1, "_select_best_with_fallback selects duplicates"
-
-    points = pd.DataFrame(
-        {
-            "indices": np.arange(len(niche)),
-            "fitness": fitness,
-            "is_noptimal": is_noptimal,
-            "objective": objective,
-        }
-    )
-
-    if n >= is_noptimal.sum():  # should select on objective
-        selected_objectives = objective[selected_idx]
-        vc = pd.DataFrame(points.loc[:, "objective"].value_counts()).sort_index(ascending=(not maximize))
-        worst_objective = vc.iloc[np.where(vc["count"].cumsum() >= n)[0][0]].name
-        points = points.sort_values(["objective", "indices"], ascending=True)
-
-        if maximize:
-            assert selected_objectives.min() >= worst_objective, "did not select best objectives"
-            selectable = points.loc[points["objective"] >= worst_objective, "indices"]
-            stable_selectable = selectable[-n:]
-        else:
-            assert selected_objectives.max() <= worst_objective, "did not select best objectives"
-            selectable = points.loc[points["objective"] <= worst_objective, "indices"]
-            stable_selectable = selectable[:n]
-
-    else:  # select on fitness  # fitness is always maximized so 'maximize' is ignored
-
-        selected_fitnesses = fitness[selected_idx]
-        vc = pd.DataFrame(points.loc[points["is_noptimal"], "fitness"].value_counts()).sort_index(ascending=False)
-        worst_fitness = vc.iloc[np.where(vc["count"].cumsum() >= n)[0][0]].name
-
-        assert selected_fitnesses.min() >= worst_fitness, "did not select best noptimal fitnesses"
-        assert is_noptimal[selected_idx].all(), "selected non-noptimal points without fallback"
-
-        points = points.sort_values(["fitness", "indices"], ascending=True)
-        selectable = points.loc[(points["is_noptimal"]) & (points["fitness"] >= worst_fitness), "indices"]
-        stable_selectable = selectable[-n:]
-
-    assert np.isin(selected_idx, selectable).all(), "selected bad indices"
-    if stable:
-        assert (selected_idx == stable_selectable).all(), "did not select indices in correct order (stable=True)"
+    expected_best = 9.0 if maximize else 0.0
+    assert np.all(objective[out[:champ_count]] == expected_best)
+    assert np.all(objective[out[champ_count:champ_count + elite_count]] == expected_best)
+    assert np.all((out >= 0) & (out < len(objective)))
 
 
 @pytest.mark.parametrize("maximize", [True, False])
-@pytest.mark.parametrize("indices", [np.arange(10), np.array([0, 5, 9]), np.array([0, 10, 20])])
-def test_do_tournament(objective, maximize, indices):
-    _selected_idx = sl._do_tournament(objective, maximize, indices)
-    # picks index of the best
-    if maximize:
-        assert _selected_idx == indices[np.where(objective[indices] == objective[indices].max())[0]][0]
-    else:
-        assert _selected_idx == indices[np.where(objective[indices] == objective[indices].min())[0]][0]
-
-
-@pytest.mark.parametrize("maximize", [True, False])
-def test_select_elite_with_fallback(niche, fitness, is_noptimal, objective, maximize):
-    selected = np.empty((1, niche.shape[1]), np.float64)
-    sl.select_elite_with_fallback(selected, niche, fitness, is_noptimal, objective, maximize)
-    idx = int(selected[0, 0])
-    if is_noptimal.any():
-        # should select by best noptimal fitness
-        assert is_noptimal[idx]
-        assert fitness[idx] == fitness[is_noptimal].max()
-    else:
-        # fallback to objective
-        if maximize:
-            assert objective[idx] == objective.max()
-        else:
-            assert objective[idx] == objective.min()
-
-
-@pytest.mark.parametrize("n", [0, 1, 5])
-@pytest.mark.parametrize("maximize", [True, False])
-def test_select_tournament(niche, objective, rng, n, maximize):
-    selected = np.empty((n, niche.shape[1]), np.float64)
-    sl._select_tournament(selected, niche, objective, n, 5, rng, maximize)
-    assert selected.shape[0] == n
-    for row in selected:
-        assert row[0] in niche.flatten()
-
-
-@pytest.mark.parametrize("n", [1, 2, 5])
-@pytest.mark.parametrize("maximize", [True, False])
-def test_select_tournament_mechanism(niche, objective, n, maximize, rng):
-    tourn_size = 4
-    draws = rng.integers(0, niche.shape[0], tourn_size * n)
-    rng = mock_rngn(draws)
-    selected = np.empty((n, 1), np.float64)
-    sl._select_tournament(selected, niche, objective, n, tourn_size, rng, maximize)
-    expected = []
-    for round_i in range(n):
-        round_draws = draws[round_i * tourn_size : (round_i + 1) * tourn_size]
-        if maximize:
-            expected_idx = round_draws[np.argmax(objective[round_draws])]
-        else:
-            expected_idx = round_draws[np.argmin(objective[round_draws])]
-        expected.append(niche[expected_idx, 0])
-    assert np.allclose(selected.flatten(), expected)
-
-
-@pytest.mark.parametrize("n", [0, 1, 5])
-@pytest.mark.parametrize("maximize", [True, False])
-def test_select_tournament_with_fallback(niche, fitness, is_noptimal, objective, rng, n, maximize):
-    selected = np.empty((n, niche.shape[1]), np.float64)
-    sl._select_tournament_with_fallback(selected, niche, fitness, is_noptimal, objective, n, 5, rng, maximize)
-    assert selected.shape[0] == n
-    if n > 0:
-        idx = selected.astype(int).flatten()
-        assert np.isin(idx, np.arange(len(niche))).all()
-
-
-@pytest.mark.parametrize(
-    "draws, expect_fallback",
-    [
-        (np.array([0, 1, 2, 3, 4, 10, 11, 12, 13, 14], dtype=np.int64), True),
-        (np.array([50, 51, 52, 53, 54, 60, 61, 62, 63, 64], dtype=np.int64), False),
-    ],
-)
-@pytest.mark.parametrize("maximize", [True, False])
-def test_select_tournament_with_fallback_mechanism(
-    niche, fitness, is_noptimal, objective, draws, expect_fallback, maximize
-):
-    rng = mock_rngn(draws)
-    n = 2
-    tourn_size = 5
-    selected = np.empty((n, niche.shape[1]), np.float64)
-    sl._select_tournament_with_fallback(selected, niche, fitness, is_noptimal, objective, n, tourn_size, rng, maximize)
-
-    for round_i in range(n):
-        round_draws = draws[round_i * tourn_size : (round_i + 1) * tourn_size]
-        if expect_fallback:
-            if maximize:
-                expected_idx = round_draws[np.argmax(objective[round_draws])]
-            else:
-                expected_idx = round_draws[np.argmin(objective[round_draws])]
-        else:
-            expected_idx = round_draws[np.argmax(fitness[round_draws])]
-        assert int(selected[round_i, 0]) == int(niche[expected_idx, 0])
-
-
-@pytest.mark.parametrize("maximize", [True, False])
-def test_selection(niche, objective, rng, maximize):
-    elite_count, tourn_count = 3, 5
-    selected = np.empty((elite_count + tourn_count, niche.shape[1]), np.float64)
-    sl.selection(selected, niche, objective, maximize, elite_count, tourn_count, 3, rng, True)
-    assert selected.shape[0] == elite_count + tourn_count
-    elite = selected[:elite_count]
-    tourn = selected[elite_count:]
-    # elites must be best by objective
-    if maximize:
-        assert objective[elite.flatten().astype(int)].min() >= np.partition(objective, -elite_count)[-elite_count]
-    else:
-        assert objective[elite.flatten().astype(int)].max() <= np.partition(objective, elite_count)[:elite_count].max()
-    assert tourn.shape[0] == tourn_count
-
-
-@pytest.mark.parametrize("maximize", [True, False])
-def test_selection_with_fallback(niche, fitness, is_noptimal, objective, maximize):
-    elite_count, tourn_count = 2, 4
-    selected = np.empty((elite_count + tourn_count, 1), np.float64)
-    rng = sl.np.random.default_rng(3)
+def test_selection_with_fallback_prefers_noptimal_fitness(fitness, is_noptimal, objective, rng, maximize):
+    champ_count, elite_count, tourn_count = 1, 4, 5
+    out = np.empty(champ_count + elite_count + tourn_count, dtype=npintp)
     sl.selection_with_fallback(
-        selected, niche, fitness, is_noptimal, objective, maximize, elite_count, tourn_count, 3, rng, True
+        out, fitness, is_noptimal, objective, maximize, True, 0.0, 0.0,
+        champ_count, elite_count, tourn_count, 3, len(objective), rng, True,
     )
-    assert selected.shape[0] == elite_count + tourn_count
-    idx = selected.astype(int).flatten()
-    assert np.isin(idx, np.arange(len(niche))).all()
+    assert is_noptimal[out[0]]
+    assert fitness[out[0]] == fitness[is_noptimal].max()
+    assert is_noptimal[out[1:1 + elite_count]].all()
+
+
+def test_selection_with_fallback_falls_back_when_no_noptimal(fitness, objective, rng):
+    no_nopt = np.zeros(len(objective), dtype=np.bool_)
+    out = np.empty(6, dtype=npintp)
+    sl.selection_with_fallback(
+        out, fitness, no_nopt, objective, False, True, 0.0, 0.0,
+        1, 2, 3, 2, len(objective), rng, True,
+    )
+    assert objective[out[0]] == objective.min()
+
+
+def test_selection_global_cost_deduplicates_elites(rng):
+    # 2 niches x 5 individuals = 10 total; first 3 individuals are identical clones with best cost
+    flat_obj = np.array([1.0, 1.0, 1.0, 2.0, 3.0, 1.5, 2.5, 3.5, 4.0, 5.0], dtype=npfloat)
+    flat_pts = np.array(
+        [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.2, 0.0], [0.4, 0.0],
+         [0.1, 0.0], [0.3, 0.0], [0.5, 0.0], [0.6, 0.0], [0.7, 0.0]],
+        dtype=npfloat,
+    )
+    out = np.empty(5, dtype=npintp)
+    sl.selection_global_cost(out, flat_obj, flat_pts, 0, 5, False, 1, 3, 1, 2, rng, True)
+
+    assert out[0] == 0
+    # Top 3 unique elites should pick idx 0 (cost 1.0), idx 5 (cost 1.5), idx 3 (cost 2.0) - skipping clones 1 & 2
+    assert list(out[1:4]) == [0, 5, 3]
+    # Local tournament index must be within niche 0 [0, 5)
+    assert 0 <= out[4] < 5
+
+
+def test_selection_global_extrema_and_fallback(rng):
+    # 2 niches x 4 individuals = 8 total
+    flat_dim = np.array([0.5, 0.4, 0.3, 0.1, 0.6, 0.2, 0.7, 0.8], dtype=npfloat)
+    flat_nopt = np.array([True, True, True, True, False, True, False, False], dtype=np.bool_)
+    flat_feas = np.ones(8, dtype=np.bool_)
+    flat_obj = np.array([10.0, 10.5, 10.8, 11.0, 15.0, 10.9, 14.0, 16.0], dtype=npfloat)
+    flat_pts = flat_dim.reshape(-1, 1)
+
+    out = np.empty(5, dtype=npintp)
+    sl.selection_global_extrema(
+        out, flat_dim, flat_nopt, flat_feas, flat_obj, flat_pts,
+        npfloat(12.0), 4, 4, False, False, 0.0, 0.0,
+        1, 2, 2, 2, rng, True,
+    )
+    # Minimizing dim_k with eps=0: global champ is idx 3 (dim=0.1), top 2 elites are [3, 5] (dims 0.1, 0.2)
+    assert out[0] == 3
+    assert list(out[1:3]) == [3, 5]
+    # Local tournament indices must belong to niche 1 [4, 8)
+    assert np.all((out[3:] >= 4) & (out[3:] < 8))

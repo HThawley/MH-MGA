@@ -1,381 +1,157 @@
 import pytest
 import numpy as np
-import shutil
-import os
 from datetime import datetime
 
-from mga.commons.types import DEFAULTS
-
-FLOAT, INT = DEFAULTS
-from mga.mhmga import MGAProblem  # noqa: E402
-from mga.utils.logger import Logger  # noqa: E402
-from mga.utils.typing import is_boolean, is_integer, is_float  # noqa: E402
-from mga.population import load_problem_to_population  # noqa: E402
-import mga.population as population_module  # noqa: E402
+from mga.mhmga import MGAProblem
+from mga.utils.logger import Logger
+from mga.utils.typing import is_boolean, is_integer, is_float
 
 
-# Fixtures
-class MockPopulation:
-    """A mock Population class that allows spying on method calls."""
-
-    def __init__(self, num_niches, pop_size, ndim, rng, stable_sort):
-        self.num_niches = num_niches
-        self.pop_size = pop_size
-        self.rng = rng
-        self.ndim = ndim
-        self.stable_sort = stable_sort
-        self.current_optima = rng.random((num_niches, ndim))
-        self.current_optima_fit = rng.random(num_niches)
-        self.current_optima_obj = rng.random(num_niches)
-        self.current_optima_nop = np.ones(num_niches, dtype=bool)
-        self.mean_fitness = 0
-        self.current_best_obj = 0
-
-        # spying
-        self.num_niches_called = 0
-        self.add_niches_calls = 0
-
-    def populate(self, *args, **kwargs):
-        pass
-
-    def resize(self, *args, **kwargs):
-        pass
-
-    def add_niches(self, num_niches):
-        self.num_niches_called = num_niches
-        if hasattr(self, "add_niches_calls"):
-            self.add_niches_calls += 1
-        else:
-            self.add_niches_calls = 1
-
-
-# Tests
 def test_mga_init(mga_instance):
-    """Tests the initialization of the MGAProblem class and attribute types."""
-    # Assert that all attributes are initialized with the correct types
-    # Assert that all attributes are initialized with the correct types
-    assert isinstance(
-        mga_instance.rng, np.random.Generator
-    ), f"'rng' has bad type. Expected: np.random.Generator, got: {type(mga_instance.rng)}"
-    assert is_boolean(
-        mga_instance.stable_sort
-    ), f"'stable_sort' has bad type. Expected: bool, got: {type(mga_instance.stable_sort)}"
-    assert mga_instance.logger is None, "logger should be None when no log_dir is provided"
-    assert mga_instance.population is None, "population should be None at initialization"
-    assert is_integer(
-        mga_instance.current_iter
-    ), f"'current_iter' has bad type. Expected: int, got: {type(mga_instance.current_iter)}"
-    assert isinstance(
-        mga_instance.start_time, datetime
-    ), f"'start_time' has bad type. Expected: datetime, got: {type(mga_instance.start_time)}"
-    assert is_boolean(
-        mga_instance._is_populated
-    ), f"'_is_populated' has bad type. Expected: bool, got: {type(mga_instance._is_populated)}"
-    assert is_integer(
-        mga_instance.pop_size
-    ), f"'pop_size' has bad type. Expected: int, got: {type(mga_instance.pop_size)}"
-    assert is_integer(
-        mga_instance.elite_count
-    ), f"'elite_count' has bad type. Expected: int, got: {type(mga_instance.elite_count)}"
-    assert is_integer(
-        mga_instance.tourn_count
-    ), f"'tourn_count' has bad type. Expected: int got: {type(mga_instance.tourn_count)}"
-    assert is_integer(
-        mga_instance.tourn_size
-    ), f"'tourn_size' has bad type. Expected: int, got: {type(mga_instance.tourn_size)}"
-    assert is_float(
-        mga_instance.mutation_prob
-    ), f"'mutation_prob' has bad type. Expected: float, got: {type(mga_instance.mutation_prob)}"
-    assert is_float(
-        mga_instance.mutation_sigma
-    ), f"'mutation_sigma' has bad type. Expected: float, got: {type(mga_instance.mutation_sigma)}"
-    assert is_float(
-        mga_instance.crossover_prob
-    ), f"'crossover_prob' has bad type. Expected: float, got: {type(mga_instance.crossover_prob)}"
-    assert mga_instance.niche_elitism is None, "niche_elitism should be None at initialization"
-    assert is_float(
-        mga_instance.noptimal_slack
-    ), f"'noptimal_slack' has bad type. Expected: float, got: {type(mga_instance.noptimal_slack)}"
+    """Tests MGAProblem initialization and default state."""
+    assert isinstance(mga_instance.rng, np.random.Generator)
+    assert is_boolean(mga_instance.stable_sort)
+    assert mga_instance.stable_sort is True  # seeded in fixture
+    assert mga_instance.logger is None
+    assert mga_instance.population is None
+    assert mga_instance.num_niches == 1
+    assert mga_instance.niche_types == [0]
+    assert is_integer(mga_instance.current_iter) and mga_instance.current_iter == 0
+    assert isinstance(mga_instance.start_time, datetime)
+    assert mga_instance._is_populated is False
+    assert is_integer(mga_instance.pop_size)
+    assert is_integer(mga_instance.champ_count)
+    assert is_integer(mga_instance.elite_count)
+    assert is_integer(mga_instance.tourn_count)
+    assert is_integer(mga_instance.tourn_size)
+    assert mga_instance.mutation_prob.shape == (2,)
+    assert mga_instance.mutation_sigma.shape == (2,)
+    assert mga_instance.crossover_prob.shape == (2,)
+    assert is_float(mga_instance.noptimal_rel)
+    assert is_float(mga_instance.noptimal_abs)
+    assert mga_instance.hyperparameters_set is True
 
 
-def test_mga_init_with_logger(mock_problem):
-    """Tests initialization with a logger directory and ensures cleanup."""
-    # Ensure the directory does not exist before the test
-    if os.path.exists("test_logs"):
-        os.chmod("test_logs", 0o666)
-        shutil.rmtree("test_logs", ignore_errors=True)
-    try:
-        mga_prob = MGAProblem(problem=mock_problem, log_dir="test_logs/log", log_freq=1)
-        assert isinstance(mga_prob.logger, Logger), f"'MGAProblem.logger' is not a Logger, Got: {type(mga_prob.logger)}"
-        assert mga_prob.logger is not None, "Logger should be instantiated when log_dir is provided"
-        assert os.path.exists("test_logs"), "Log directory should be created"
-    finally:
-        # This block will run whether the test fails or succeeds
-        if os.path.exists("test_logs"):
-            os.chmod("test_logs", 0o666)
-            shutil.rmtree("test_logs")
+def test_mga_init_with_logger(mock_problem, tmp_path):
+    """Tests initialization and cleanup of Logger via tmp_path."""
+    prefix = str(tmp_path / "run")
+    mga_prob = MGAProblem(problem=mock_problem, log_dir=prefix, log_freq=2, random_seed=1)
+    assert isinstance(mga_prob.logger, Logger)
+    mga_prob.add_niches(diversity=2)
+    mga_prob.update_hyperparameters(max_iter=3, pop_size=10)
+    mga_prob.step()
+    mga_prob.get_results()
+
+    assert (tmp_path / "run-niche_metrics.csv").exists()
+    assert (tmp_path / "run-diversity.csv").exists()
+    assert (tmp_path / "run-noptima.csv").exists()
 
 
-def test_add_niches_calls_population_method(mga_instance, monkeypatch):
-    """Tests that MGAProblem.add_niches correctly calls Population.add_niches."""
-    monkeypatch.setattr(population_module, "Population", MockPopulation)
+def test_add_niches_extrema_and_diversity(mga_instance):
+    """Tests niche allocation and deduplication before and after population."""
+    mga_instance.add_niches(extrema_dims="all-min", diversity=2)
+    assert mga_instance.num_niches == 1 + 3 + 2
+    assert mga_instance.niche_types == [0, 1, 1, 1, 2, 2]
 
-    mga_instance.pop_size = 5
-    mga_instance.violation_factor = 0.0
-    mga_instance.noptimal_slack = np.inf
+    # Duplicate extrema request should be ignored
+    mga_instance.add_niches(extrema_dims="all-min")
+    assert mga_instance.num_niches == 6
 
-    mga_instance.add_niches(5)
-    assert mga_instance.num_niches == 5, "num_niches should be set before population is created"
-    assert mga_instance.population is None, "population should not initiated until explicitly called"
-    # Simulate population creation
-    mga_instance.populate()
-    # Call add_niches again
-    mga_instance.add_niches(3)
-    # Verify that the population's add_niches method was called with the correct argument
-    assert mga_instance.population.num_niches_called == 3, "'num_niches' not passed correctly to 'Population'"
-    assert mga_instance.population.add_niches_calls == 1, "'mga.add_niches' did not call 'mga.Population.add_niches'"
-    assert mga_instance.num_niches == 8, "Total niches should be updated after adding more"
-
-
-def test_step_runs(mga_instance):
-    """Tests that the main step function runs for a few iterations without errors."""
-    mga_instance.add_niches(2)
-    mga_instance.update_hyperparameters(max_iter=5)
+    # Run 1 step to populate, then dynamically add more niches
+    mga_instance.update_hyperparameters(max_iter=1, pop_size=10)
     mga_instance.step()
-    assert mga_instance.current_iter == 5, "The algorithm should run for the specified number of iterations"
+    mga_instance.add_niches(extrema_dims="all-max", diversity=1)
+    assert mga_instance.num_niches == 10
+    assert mga_instance.population.num_niches == 10
+
+
+def test_update_settings_and_guardrails(mga_instance):
+    proj = np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    mga_instance.update_settings(
+        include_obj_in_fitness=True,
+        fitness_method="angular",
+        space_scaler=proj,
+        objective_scaler=0.5,
+    )
+    assert mga_instance.scaled_ndim == 2
+    assert mga_instance.fitness_method == "angular"
+    assert mga_instance.fitness_method_int == 0
+
+    # Changing scaled_ndim after allocating niches must raise ValueError
+    mga_instance.add_niches(extrema_dims="all")
+    with pytest.raises(ValueError, match="Cannot alter space_scaler dimensionality"):
+        mga_instance.update_settings(space_scaler=None)
+
+    with pytest.raises(ValueError, match="Unknown fitness method"):
+        mga_instance.update_settings(fitness_method="chebyshev")
 
 
 def test_hyperparameter_input_validation(mga_instance):
-    """Tests the comprehensive input validation for hyperparameters ."""
-    mga_instance.add_niches(2)
-
-    # Test max_iter
     with pytest.raises(TypeError, match="max_iter"):
         mga_instance.update_hyperparameters(max_iter=5.5)
     with pytest.raises(ValueError, match="max_iter"):
         mga_instance.update_hyperparameters(max_iter=0)
 
-    # Test pop_size
     with pytest.raises(TypeError, match="pop_size"):
-        mga_instance.update_hyperparameters(max_iter=5, pop_size=100.5)
+        mga_instance.update_hyperparameters(pop_size=10.5)
     with pytest.raises(ValueError, match="pop_size"):
-        mga_instance.update_hyperparameters(max_iter=5, pop_size=0)
+        mga_instance.update_hyperparameters(pop_size=1)
 
-    # Test elite_count
     with pytest.raises(TypeError, match="elite_count"):
-        mga_instance.update_hyperparameters(max_iter=5, elite_count="a")
+        mga_instance.update_hyperparameters(elite_count="bad")
     with pytest.raises(ValueError, match="elite_count"):
-        mga_instance.update_hyperparameters(max_iter=5, elite_count=1.1)
+        mga_instance.update_hyperparameters(elite_count=1.5)
 
-    # Test tourn_count
-    with pytest.raises(TypeError, match="tourn_count"):
-        mga_instance.update_hyperparameters(max_iter=5, tourn_count=None)
-    with pytest.raises(ValueError, match="tourn_count"):
-        mga_instance.update_hyperparameters(max_iter=5, tourn_count=-0.1)
-
-    # Test tourn_size
-    with pytest.raises(TypeError, match="tourn_size"):
-        mga_instance.update_hyperparameters(max_iter=5, tourn_size=2.5)
     with pytest.raises(ValueError, match="tourn_size"):
-        mga_instance.update_hyperparameters(max_iter=5, tourn_size=0)
+        mga_instance.update_hyperparameters(pop_size=10, tourn_size=10)
 
-    # Test niche_elitism
     with pytest.raises(ValueError, match="niche_elitism"):
-        mga_instance.update_hyperparameters(max_iter=5, niche_elitism="invalid_option")
+        mga_instance.update_hyperparameters(niche_elitism="invalid")
 
-    # Test multi-input constraints
-    with pytest.raises(ValueError, match="elite_count \\+ tourn_count \\+ pop_size"):
-        mga_instance.update_hyperparameters(max_iter=5, pop_size=100, elite_count=50, tourn_count=60)
-    with pytest.raises(ValueError, match="tourn_size \\+ pop_size"):
-        mga_instance.update_hyperparameters(max_iter=5, pop_size=10, tourn_size=11)
+    with pytest.raises(ValueError, match="pop_size"):
+        mga_instance.update_hyperparameters(pop_size=20, champ_count=5, elite_count=10, tourn_count=10)
 
-
-def test_populate(mga_instance):
-    """Tests that the population is created and initialized correctly."""
-    mga_instance.add_niches(3)
-    assert not mga_instance._is_populated, "Should not be populated before calling populate"
-    mga_instance.update_hyperparameters(max_iter=5, pop_size=20)
-    mga_instance.populate()
-
-    assert mga_instance._is_populated, "Should be populated after calling populate"
-    assert mga_instance.population is not None, "Population object should be created"
-    assert mga_instance.population.pop_size == 20, "Population size should be set correctly"
+    with pytest.raises(ValueError, match="only one"):
+        mga_instance.update_hyperparameters(champ_count=-1, elite_count=-1, tourn_count=5)
 
 
-def test_get_results(mga_instance):
-    """Tests that get_results returns the correct objects from the Population instance."""
-    with pytest.raises(RuntimeError, match="Algorithm has not been run yet."):
+def test_step_and_get_results(mga_instance):
+    with pytest.raises(RuntimeError, match="not been run"):
         mga_instance.get_results()
 
-    mga_instance.add_niches(2)
-    mga_instance.update_hyperparameters(max_iter=1)
+    mga_instance.add_niches(extrema_dims="all", diversity=2)
+    mga_instance.update_hyperparameters(max_iter=5, pop_size=12, noptimal_rel=0.15)
     mga_instance.step()
 
+    assert mga_instance.current_iter == 5
     results = mga_instance.get_results()
-
-    assert (
-        results["optima"] == mga_instance.population.current_optima
-    ).all(), "Results 'optima' should be the same object as population's optima"
-    assert (
-        results["fitness"] == mga_instance.population.current_optima_fit
-    ).all(), "Results 'fitness' should be the same object as population's fitness"
-    assert (
-        results["objective"] == mga_instance.population.current_optima_obj
-    ).all(), "Results 'objective' should be the same object as population's objective"
-    assert (
-        results["penalties"] == (mga_instance.population.current_optima_pob
-                                 - mga_instance.population.current_optima_obj)
-    ).all(), "Results 'penalties' not properly calculated"
-    assert (
-        results["noptimality"] == mga_instance.population.current_optima_nop
-    ).all(), "Results 'noptimality' should be the same object as population's noptimality"
+    assert set(results.keys()) == {"optima", "fitness", "objective", "penalties", "noptimality"}
+    assert results["optima"].shape == (mga_instance.num_niches, mga_instance.problem.ndim)
+    assert np.array_equal(results["optima"], mga_instance.population.optima_points)
+    assert np.array_equal(results["objective"], mga_instance.population.optima_raw_objectives)
+    assert np.array_equal(results["noptimality"], mga_instance.population.optima_noptimal_mask)
 
 
-@pytest.mark.parametrize("niche_idx", [0, 1])
-def test_update_optima_minimize(population_instance, mock_problem, niche_idx):
-    """Tests if the global optimum is updated correctly for minimization."""
-    pop = population_instance
-    mock_problem.re__init__(maximize=False)
-    load_problem_to_population(pop, mock_problem)
-    pop.current_optima_obj[0] = mock_problem.known_optimum_value
-    pop.populate()
+def test_deterministic_reproducibility(mock_problem):
+    outputs = []
+    for _ in range(2):
+        algo = MGAProblem(problem=mock_problem, random_seed=77)
+        algo.add_niches(extrema_dims="all-min", diversity=2)
+        algo.update_hyperparameters(max_iter=6, pop_size=15, noptimal_rel=0.1)
+        algo.step()
+        outputs.append(algo.get_results())
 
-    pop.noptimal_slack = 1.1
-    pop.violation_factor = 1.0
-
-    # Manually set a point to be better than the known optimum
-    pop.points[niche_idx, 3, :] = np.array([0.01, 0.01, 0.01])
-    initial_optimum = pop.current_optima_obj[0]
-
-    mock_problem.evaluate_population(pop)
-    pop.evaluate_fitness()
-    pop.update_optima()
-
-    # New optimum should be sum of squares of [0.01, 0.01, 0.01] = 0.0003
-    assert pop.current_optima_obj[0] <= initial_optimum
-    assert np.isclose(pop.current_optima_obj[0], 0.0003)
-    assert np.allclose(pop.current_optima[0], [0.01, 0.01, 0.01])
+    assert np.allclose(outputs[0]["optima"], outputs[1]["optima"])
+    assert np.allclose(outputs[0]["objective"], outputs[1]["objective"])
 
 
-@pytest.mark.parametrize("niche_idx", [0, 1])
-def test_update_optima_maximize(population_instance, mock_problem, niche_idx):
-    """Tests if the global optimum is updated correctly for maximization."""
-    pop = population_instance
-    mock_problem.re__init__(maximize=True)
-    load_problem_to_population(pop, mock_problem)
-    pop.current_optima_obj[0] = mock_problem.known_optimum_value
-    pop.populate()
+def test_inspect_recombination(mga_instance):
+    pts = np.random.default_rng(0).random((10, 3))
+    mga_instance.update_hyperparameters(pop_size=10, mutation_prob=0.5, mutation_sigma=0.1)
+    out = mga_instance.inspect_recombination(pts, evaluate_offspring=True)
 
-    pop.noptimal_slack = 1.1
-    pop.violation_factor = 1.0
-
-    # Manually set a point with a high objective value (close to zero)
-    pop.points[niche_idx, 3, :] = np.array([0.01, 0.01, 0.01])
-    initial_optimum = pop.current_optima_obj[0]
-
-    mock_problem.evaluate_population(pop)
-    pop.evaluate_fitness()
-    pop.update_optima()
-
-    # New optimum should be offset -sum of squares of [0.01, 0.01, 0.01] = 2-0.0003
-    assert pop.current_optima_obj[0] >= initial_optimum
-    assert np.isclose(pop.current_optima_obj[0], 2 - 0.0003)
-    assert np.allclose(pop.current_optima[0], [0.01, 0.01, 0.01])
-
-
-def test_step_evolves_population(mga_instance):
-    """Tests a single evolution step."""
-    num_niches = 2
-    pop_size = 5
-    elite_count = 1
-    tourn_count = 2
-    parent_size = elite_count + tourn_count
-    ndim = mga_instance.problem.ndim
-
-    mga_instance.add_niches(num_niches)
-    mga_instance.update_hyperparameters(
-        max_iter=1,  # Run for a single step
-        pop_size=pop_size,
-        elite_count=elite_count,
-        tourn_count=tourn_count,
-        tourn_size=2,
-        mutation_prob=1.0,
-        mutation_sigma=0.5,
-        crossover_prob=0.8,
-        niche_elitism="selfish",
-        noptimal_slack=np.inf,
-        violation_factor=0.0,
-    )
-
-    mga_instance.populate()
-    mga_instance.problem.evaluate_population(mga_instance.population)
-    pop = mga_instance.population
-
-    initial_points = pop.points.copy()
-    current_optimum = pop.current_optima[0].copy()
-
-    assert mga_instance.current_iter == 1, "'current_iter' did not increment"
-
-    # The points should have changed after evolution
-    assert not np.array_equal(initial_points, pop.points), "Population points did not change after step"
-    # The best individual (optimum) should be preserved
-    # (Although there may now be a better optimum)
-    assert np.allclose(pop.points[0, 0, :], current_optimum), "elitism failed to preserve previous optimum"
-
-    assert pop.points.shape == (
-        num_niches,
-        pop_size,
-        ndim,
-    ), f"Population.points has wrong shape. Expected: {(num_niches, pop_size, ndim)}, got: {pop.points.shape}"
-    assert pop.objective_values.shape == (
-        num_niches,
-        pop_size,
-    ), f"Population.objective_values has wrong shape. Expected: {(num_niches, pop_size)}, "\
-        f"got: {pop.objective_values.shape}"
-    assert pop.violations.shape == (
-        num_niches,
-        pop_size,
-    ), f"Population.violations has wrong shape. Expected: {(num_niches, pop_size)}, got: {pop.violations.shape}"
-    assert pop.penalized_objectives.shape == (
-        num_niches,
-        pop_size,
-    ), f"Population.penalized_objectives has wrong shape. Expected: {(num_niches, pop_size)}, "\
-        f"got: {pop.penalized_objectives.shape}"
-    assert pop.fitnesses.shape == (
-        num_niches,
-        pop_size,
-    ), f"Population.fitnesses has wrong shape. Expected: {(num_niches, pop_size)}, got: {pop.fitnesses.shape}"
-    assert pop.is_noptimal.shape == (
-        num_niches,
-        pop_size,
-    ), f"Population.is_noptimal has wrong shape. Expected: {(num_niches, pop_size)}, got: {pop.is_noptimal.shape}"
-    assert pop.centroids.shape == (
-        num_niches,
-        ndim,
-    ), f"Population.centroids has wrong shape. Expected: {(num_niches, ndim)}, got: {pop.centroids.shape}"
-    assert pop.niche_elites.shape == (
-        num_niches - 1,
-        1,
-        ndim,
-    ), f"Population.niche_elites has wrong shape. Expected: {(num_niches - 1, 1, ndim)}, got: {pop.niche_elites.shape}"
-    assert pop.parents.shape == (
-        num_niches,
-        parent_size,
-        ndim,
-    ), f"Population.parents has wrong shape. Expected: {(num_niches, 0, ndim)}, got: {pop.niche_elites.shape}"
-    assert pop.current_optima.shape == (
-        num_niches,
-        ndim,
-    ), f"Population.current_optima has wrong shape. Expected: {(num_niches, ndim)}, got: {pop.current_optima.shape}"
-    assert pop.current_optima_obj.shape == (
-        num_niches,
-    ), f"Population.current_optima_obj has wrong shape. Expected: {(num_niches,)}, got: {pop.current_optima_obj.shape}"
-    assert pop.current_optima_pob.shape == (
-        num_niches,
-    ), f"Population.current_optima_pob has wrong shape. Expected: {(num_niches,)}, got: {pop.current_optima_pob.shape}"
-    assert pop.current_optima_fit.shape == (
-        num_niches,
-    ), f"Population.current_optima_fit has wrong shape. Expected: {(num_niches,)}, got: {pop.current_optima_fit.shape}"
-    assert pop.current_optima_nop.shape == (
-        num_niches,
-    ), f"Population.current_optima_nop has wrong shape. Expected: {(num_niches,)}, got: {pop.current_optima_nop.shape}"
+    assert out["parents_points"].shape == (10, 3)
+    assert out["offspring_points"].shape == (10, 3)
+    assert out["parents_objectives"].shape == (10,)
+    assert out["offspring_objectives"].shape == (10,)
+    assert not np.array_equal(out["parents_points"], out["offspring_points"])

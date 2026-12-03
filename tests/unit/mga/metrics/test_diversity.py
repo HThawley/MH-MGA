@@ -43,16 +43,15 @@ def sample_fitness_data():
 def test_mean_of_shannon_of_projections(sample_points_data):
     """
     Tests the shannon projection function.
-    Note: This is a basic test to ensure it runs and produces a plausible value.
-    The exact value is complex to calculate by hand.
     """
     points, feasibility, lb, ub = sample_points_data
-    result = dv.mean_of_shannon_of_projections(points, feasibility, lb, ub)
+    result = dv.mean_of_shannon_of_projections(points[feasibility], lb, ub)
 
     assert isinstance(result, float)
-    assert (
-        0.0 <= result <= 1.0
-    ), "Shannon index should be normalized between 0 and 1. (If a bit above 1, could be MM correction)"
+    npoint = int(feasibility.sum())
+    nbin = max(2, int(npoint**0.5))
+    mm_max = 1.0 + (nbin - 1) / (2.0 * npoint * np.log(nbin))
+    assert 0.0 <= result <= mm_max, f"Shannon index {result} out of expected [0, {mm_max}] range"
 
 
 def test_sum_of_fitness(sample_fitness_data):
