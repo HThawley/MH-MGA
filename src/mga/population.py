@@ -408,55 +408,64 @@ class Population:
     # =====================================================================
 
     def _generate_selection_indices(self, i: int, out_indices: np.ndarray):
-        """Generates local selection indices based on niche type."""
+        """Generates local selection indices for a single niche (used when shrinking pop_size)."""
         if i == 0:
-            selection.selection(
+            selection.select_optimal(
                 out_indices,
                 self.penalized_objectives[0],
+                self.scaled_points[0],
+                0,
+                self.pop_size,
                 self.maximize,
                 self.champ_count,
                 self.elite_count,
                 self.tourn_count,
                 self.tourn_size,
+                self.rng,
+                self.stable_sort,
+                False,
+            )
+        elif self.niche_types[i] == 1:
+            dim_k = self.niche_target_dims[i]
+            selection.select_extreme(
+                out_indices,
+                np.ascontiguousarray(self.scaled_points[i, :, dim_k]),
+                self.noptimal_mask[i],
+                self.violations[i] == 0.0,
+                self.penalized_objectives[i],
+                self.scaled_points[i],
+                self.noptimal_threshold,
+                0,
                 self.pop_size,
+                self.maximize,
+                not self.niche_is_min[i],
+                self.champ_count,
+                self.elite_count,
+                self.tourn_count,
+                self.tourn_size,
                 self.rng,
                 self.stable_sort,
             )
-            return
-
-        if self.niche_types[i] == 1:  # Extrema niche
-            dim_k = self.niche_target_dims[i]
-            sec_obj = self.scaled_points[i, :, dim_k]
-            maximize_sec = not self.niche_is_min[i]
-            eps_rel, eps_abs = self.extrema_epsilon_rel, self.extrema_epsilon_abs
-        else:  # Diversity niche (type 2)
-            sec_obj = self.fitnesses[i]
-            maximize_sec = True
-            eps_rel, eps_abs = 0.0, 0.0
-
-        selection.selection_with_fallback(
-            out_indices,
-            sec_obj,
-            self.noptimal_mask[i],
-            self.penalized_objectives[i],
-            self.maximize,
-            maximize_sec,
-            eps_rel,
-            eps_abs,
-            self.champ_count,
-            self.elite_count,
-            self.tourn_count,
-            self.tourn_size,
-            self.pop_size,
-            self.rng,
-            self.stable_sort,
-        )
+        else:
+            selection.select_diverse(
+                out_indices,
+                self.fitnesses[i],
+                self.noptimal_mask[i],
+                self.penalized_objectives[i],
+                self.maximize,
+                self.champ_count,
+                self.elite_count,
+                self.tourn_count,
+                self.tourn_size,
+                self.rng,
+                self.stable_sort,
+            )
 
     def select_parents(self):
         """
         Selects parents for the next generation:
         - Niche 0 (cost optimum): global champ + global dedup'ed elites across all niches, local tournament.
-        - Extrema niches (type 1): global champ + global dedup'ed elites on `dim_k` across all niches, local tournament.
+        - Extrema niches (type 1): global Pareto-first extreme-ordered selection across all niches, local tournament.
         - Diversity niches (type 2): local niche selection.
         """
         total_pop = self.num_niches * self.pop_size
@@ -471,7 +480,7 @@ class Population:
             local_offset = i * self.pop_size
 
             if i == 0:
-                selection.selection_global_cost(
+                selection.select_optimal(
                     self.parent_indices,
                     flat_pen_obj,
                     flat_scaled_points,
@@ -484,12 +493,13 @@ class Population:
                     self.tourn_size,
                     self.rng,
                     self.stable_sort,
+                    True,
                 )
                 self.parents[0] = flat_points[self.parent_indices]
             elif self.niche_types[i] == 1:
                 dim_k = self.niche_target_dims[i]
                 flat_dim_vals = np.ascontiguousarray(self.scaled_points[:, :, dim_k]).reshape(total_pop)
-                selection.selection_global_extrema(
+                selection.select_extreme(
                     self.parent_indices,
                     flat_dim_vals,
                     flat_nopt_mask,
@@ -501,8 +511,6 @@ class Population:
                     self.pop_size,
                     self.maximize,
                     not self.niche_is_min[i],
-                    self.extrema_epsilon_rel,
-                    self.extrema_epsilon_abs,
                     self.champ_count,
                     self.elite_count,
                     self.tourn_count,
@@ -512,7 +520,19 @@ class Population:
                 )
                 self.parents[i] = flat_points[self.parent_indices]
             else:
-                self._generate_selection_indices(i, self.parent_indices)
+                selection.select_diverse(
+                    self.parent_indices,
+                    self.fitnesses[i],
+                    self.noptimal_mask[i],
+                    self.penalized_objectives[i],
+                    self.maximize,
+                    self.champ_count,
+                    self.elite_count,
+                    self.tourn_count,
+                    self.tourn_size,
+                    self.rng,
+                    self.stable_sort,
+                )
                 self.parents[i] = self.points[i, self.parent_indices]
 
     def generate_offspring(self):
