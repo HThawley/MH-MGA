@@ -114,3 +114,42 @@ def test_selection_global_extrema_and_fallback(rng):
     assert list(out[1:3]) == [3, 5]
     # Local tournament indices must belong to niche 1 [4, 8)
     assert np.all((out[3:] >= 4) & (out[3:] < 8))
+
+
+def test_pareto_extreme_order_prioritizes_front0_extreme_first():
+    # Minimizing dim_k and minimizing cost:
+    # idx 0: (dim=0.10, cost=12.0) -> Front 0 (most extreme)
+    # idx 1: (dim=0.15, cost=13.0) -> Front 1 (dominated by idx 0: worse dim AND worse cost!)
+    # idx 2: (dim=0.20, cost=11.0) -> Front 0 (tradeoff: less extreme, lower cost)
+    # idx 3: (dim=0.30, cost=10.0) -> Front 0 (global opt end)
+    # idx 4: (dim=0.25, cost=11.5) -> Front 1 (dominated by idx 2)
+    dims = np.array([0.10, 0.15, 0.20, 0.30, 0.25], dtype=npfloat)
+    objs = np.array([12.0, 13.0, 11.0, 10.0, 11.5], dtype=npfloat)
+
+    order = sl._pareto_extreme_order(dims, objs, maximize=False, maximize_secondary=False, stable=True)
+    # Front 0 (extreme-first): [0, 2, 3], followed by Front 1 (extreme-first): [1, 4]
+    assert list(order) == [0, 2, 3, 1, 4]
+
+
+def test_selection_global_extrema_ignores_large_epsilon_and_avoids_dominated(rng):
+    # Minimizing dim_k and minimizing cost, even with huge epsilon_rel=0.50:
+    # idx 0: (dim=0.10, cost=12.0) -> Front 0, true extremum
+    # idx 1: (dim=0.12, cost=12.5) -> Dominated by idx 0
+    # idx 2: (dim=0.14, cost=11.0) -> Front 0
+    # idx 3: (dim=0.20, cost=10.0) -> Front 0 (cheapest)
+    flat_dim = np.array([0.10, 0.12, 0.14, 0.20], dtype=npfloat)
+    flat_nopt = np.ones(4, dtype=np.bool_)
+    flat_feas = np.ones(4, dtype=np.bool_)
+    flat_obj = np.array([12.0, 12.5, 11.0, 10.0], dtype=npfloat)
+    flat_pts = flat_dim.reshape(-1, 1)
+
+    out = np.empty(4, dtype=npintp)
+    sl.selection_global_extrema(
+        out, flat_dim, flat_nopt, flat_feas, flat_obj, flat_pts,
+        npfloat(13.0), 0, 4, False, False, 0.50, 0.05,
+        1, 3, 0, 2, rng, True,
+    )
+    # Champ must be strict true extremum (idx 0), not pulled back to idx 3 by large epsilon
+    assert out[0] == 0
+    # Top 3 elites must be Front 0 ordered extreme-first: [0, 2, 3], skipping dominated idx 1
+    assert list(out[1:4]) == [0, 2, 3]
