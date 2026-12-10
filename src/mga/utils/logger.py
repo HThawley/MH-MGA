@@ -135,8 +135,8 @@ class Logger:
             save_freq=save_freq,
             header=[
                 "iter", "niche_id", "dim_k", "is_min",
-                "true_extremum", "relaxed_extremum",
-                "true_obj", "relaxed_obj"
+                "true_extremum", "relaxed_extremum", "optimum_ref",
+                "true_obj", "relaxed_obj", "optimal_obj"
             ],
             resume=resume,
         )
@@ -194,8 +194,10 @@ class Logger:
                     int(population.niche_is_min[i]),
                     population.extrema_true_vals[i],
                     population.optima_scaled_points[i, dim_k],
+                    population.optima_scaled_points[0, dim_k],
                     population.extrema_true_penalized_objectives[i],
                     population.optima_penalized_objectives[i],
+                    population.optima_penalized_objectives[0],
                 ])
         if extrema_data:
             self.extrema_printer(extrema_data)
