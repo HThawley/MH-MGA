@@ -135,8 +135,8 @@ class Logger:
             save_freq=save_freq,
             header=[
                 "iter", "niche_id", "dim_k", "is_min",
-                "true_extremum", "relaxed_extremum", "optimum_ref",
-                "true_obj", "relaxed_obj", "optimal_obj"
+                "extremum", "knee", "optimum_ref",
+                "extremum_obj", "knee_obj", "optimal_obj",
             ],
             resume=resume,
         )
@@ -157,6 +157,16 @@ class Logger:
             save_freq=-1,  # Only writes once at the end
             header=[
                 "niche_id", "objective", "penalties", "noptimal", "fitness"
+            ] + [f"x_{i}" for i in range(ndim)],
+            resume=False,  # Always overwrite final results
+        )
+
+        self.extrema_results_printer = FilePrinter(
+            file_name=f"{file_prefix}-extrema.csv",
+            save_freq=-1,  # Only writes once at the end
+            header=[
+                "niche_id", "dim_k", "is_min", "extremum",
+                "objective", "penalties", "noptimal",
             ] + [f"x_{i}" for i in range(ndim)],
             resume=False,  # Always overwrite final results
         )
@@ -186,16 +196,16 @@ class Logger:
         extrema_data = []
         for i in range(1, population.num_niches):
             if population.niche_types[i] == 1:
-                dim_k = population.niche_target_dims[i]
+                dim_k = int(population.niche_target_dims[i])
                 extrema_data.append([
                     iteration,
                     f"nopt{i}",
                     dim_k,
                     int(population.niche_is_min[i]),
-                    population.extrema_true_vals[i],
+                    population.extrema_scaled_points[i, dim_k],
                     population.optima_scaled_points[i, dim_k],
                     population.optima_scaled_points[0, dim_k],
-                    population.extrema_true_penalized_objectives[i],
+                    population.extrema_penalized_objectives[i],
                     population.optima_penalized_objectives[i],
                     population.optima_penalized_objectives[0],
                 ])
@@ -236,6 +246,23 @@ class Logger:
         ).T.tolist()
         self.noptima_printer(final_data)
 
+        # Write final identified extrema (strict extremum tie-broken by objective)
+        extrema_rows = [
+            [
+                f"nopt{i}",
+                int(population.niche_target_dims[i]),
+                int(population.niche_is_min[i]),
+                population.extrema_scaled_points[i, int(population.niche_target_dims[i])],
+                population.extrema_raw_objectives[i],
+                population.extrema_violations[i] * population.violation_factor,
+                int(population.extrema_noptimal_mask[i]),
+            ] + population.extrema_points[i].tolist()
+            for i in range(1, population.num_niches)
+            if population.niche_types[i] == 1
+        ]
+        if extrema_rows:
+            self.extrema_results_printer(extrema_rows)
+
         # Flush all remaining data in buffers
         self.niche_metrics_printer._flush()
         self.diversity_printer._flush()
@@ -243,6 +270,7 @@ class Logger:
         if self.detailed:
             self.evolution_printer._flush()
         self.noptima_printer._flush()
+        self.extrema_results_printer._flush()
         print("Logging complete.")
 
     def _calculate_diversity_metrics(self, iteration: int, population) -> list:

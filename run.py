@@ -82,8 +82,6 @@ def run(obj=complex_objective, seed=None, file_prefix="logs/testprob"):
         crossover_prob=0.0,
         niche_elitism=True,
         noptimal_rel=0.12,
-        extrema_epsilon_rel=0.01,
-        extrema_epsilon_abs=1e-6,
     )
     algorithm.step()
 

@@ -85,8 +85,6 @@ def population_instance(mock_problem, rng):
         noptimal_abs=0.0,
         violation_factor=1.0,
         mutation_scaler=np.ones(mock_problem.ndim, dtype=npfloat),
-        extrema_epsilon_rel=1e-3,
-        extrema_epsilon_abs=1e-6,
     )
     pop.resize(parent_size=5)
     return pop

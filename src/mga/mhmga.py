@@ -37,8 +37,6 @@ class MGAProblem:
         "noptimal_abs": 0.0,
         "niche_elitism": True,
         "mutation_scaler": "bounds",
-        "extrema_epsilon_rel": 1e-3,
-        "extrema_epsilon_abs": 1e-6,
     }
 
     _DEFAULT_SETTINGS = {
@@ -435,8 +433,6 @@ class MGAProblem:
         noptimal_abs: float = _SENTINEL,
         niche_elitism: bool = _SENTINEL,
         mutation_scaler: np.ndarray | str = _SENTINEL,
-        extrema_epsilon_rel: float = _SENTINEL,
-        extrema_epsilon_abs: float = _SENTINEL,
         mark_as_set: bool = True
     ):
         updates = {k: v for k, v in locals().items() if v is not _SENTINEL and k != 'self'}
@@ -452,8 +448,6 @@ class MGAProblem:
             ("noptimal_rel", "float", None, 0),
             ("noptimal_abs", "float", None, 0),
             ("mutation_alpha", "float", None, None),
-            ("extrema_epsilon_rel", "float", None, 0),
-            ("extrema_epsilon_abs", "float", None, 0),
         )
 
         for (attr, expected_type, le, ge) in simple_attr_specs:
@@ -887,8 +881,6 @@ class MGAProblem:
             self.noptimal_abs,
             self.violation_factor,
             self.mutation_scaler,
-            self.extrema_epsilon_rel,
-            self.extrema_epsilon_abs,
         )
         self._update_parent_size()
 

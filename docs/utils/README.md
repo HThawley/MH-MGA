@@ -9,12 +9,13 @@ The `mga.utils` subpackage provides supporting infrastructure for running, monit
 
 ### 1. [`logger.py`](../../src/mga/utils/logger.py)
 - **`FilePrinter`**: Buffered CSV writer that periodically flushes rows to disk using a temporary-file copy/replace pattern to reduce corruption risk on interruption.
-- **`Logger`**: Manages five CSV outputs per run prefix:
+- **`Logger`**: Manages six CSV outputs per run prefix:
   - `*-niche_metrics.csv`: Per-iteration objective, penalty, n-optimality, and fitness for every niche champion.
   - `*-diversity.csv`: Per-iteration VESA, Shannon index, and fitness spread statistics.
-  - `*-extrema_tracking.csv`: Per-iteration `true_extremum` vs. `relaxed_extremum` and their objectives for all extrema niches.
+  - `*-extrema_tracking.csv`: Per-iteration `extremum`, `knee`, `optimum_ref`, `extremum_obj`, `knee_obj`, and `optimal_obj` for all extrema niches.
   - `*-evolution.csv`: Detailed per-iteration coordinates of all niche champions (when `detailed=True`).
-  - `*-noptima.csv`: Final summary table written on `finalize()`.
+  - `*-noptima.csv`: Final summary table of all niche n-optima written on `finalize()`.
+  - `*-extrema.csv`: Final summary table of identified extrema (strict extremum tie-broken by objective) for all extrema niches written on `finalize()`.
 
 ### 2. [`termination.py`](../../src/mga/utils/termination.py)
 Composable stopping criteria inheriting from `Convergence` (callable with the `MGAProblem` instance, returning `True` when satisfied):

@@ -37,7 +37,7 @@ def test_mga_init_with_logger(mock_problem, tmp_path):
     prefix = str(tmp_path / "run")
     mga_prob = MGAProblem(problem=mock_problem, log_dir=prefix, log_freq=2, random_seed=1)
     assert isinstance(mga_prob.logger, Logger)
-    mga_prob.add_niches(diversity=2)
+    mga_prob.add_niches(extrema_dims="all-min", diversity=2)
     mga_prob.update_hyperparameters(max_iter=3, pop_size=10)
     mga_prob.step()
     mga_prob.get_results()
@@ -45,6 +45,11 @@ def test_mga_init_with_logger(mock_problem, tmp_path):
     assert (tmp_path / "run-niche_metrics.csv").exists()
     assert (tmp_path / "run-diversity.csv").exists()
     assert (tmp_path / "run-noptima.csv").exists()
+    extrema_file = tmp_path / "run-extrema.csv"
+    assert extrema_file.exists()
+    lines = extrema_file.read_text().strip().splitlines()
+    # Header + 1 row per extrema niche (mock_problem has scaled_ndim=3)
+    assert len(lines) == 1 + 3
 
 
 def test_add_niches_extrema_and_diversity(mga_instance):

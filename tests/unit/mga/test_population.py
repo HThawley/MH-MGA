@@ -27,10 +27,6 @@ def test_population_init_shapes_and_dtypes(population_instance):
     assert pop.parents.shape == (num_niches, 5, ndim)
     assert pop.optima_points.shape == (num_niches, ndim)
     assert pop.optima_scaled_points.shape == (num_niches, ndim)
-    assert pop.extrema_true_points.shape == (num_niches, ndim)
-    assert pop.extrema_true_vals.shape == (num_niches,)
-    assert pop.extrema_true_penalized_objectives.shape == (num_niches,)
-    assert pop.extrema_true_valid.shape == (num_niches,)
 
     assert pop.points.dtype == npfloat
     assert pop.scaled_points.dtype == npfloat
@@ -202,8 +198,8 @@ def test_track_global_optimum(population_instance, maximize):
     assert bool(pop.optima_noptimal_mask[0]) is True
 
 
-def test_track_extrema_niches_independent_true_validity(rng):
-    """Regression test: true_nopt tracks extrema_true_valid independently of relaxed champion validity."""
+def test_track_extrema_niches_retains_valid_incumbent(rng):
+    """Verifies _track_extrema_niches retains the best historical n-optimal extremum and resets when invalidated."""
     prob = OptimizationProblem(
         objective=lambda x: x[:, 0],
         bounds=(np.zeros(2), np.ones(2)),
@@ -233,7 +229,6 @@ def test_track_extrema_niches_independent_true_validity(rng):
         noptimal_rel=0.2, noptimal_abs=0.0,
         violation_factor=10.0,
         mutation_scaler=np.ones(2, dtype=npfloat),
-        extrema_epsilon_rel=0.05, extrema_epsilon_abs=1e-6,
     )
     pop._load_optimum(np.empty([], dtype=npfloat), np.inf, 0.0, 0.0)
 
@@ -248,13 +243,11 @@ def test_track_extrema_niches_independent_true_validity(rng):
     pop.penalized_objectives[:] = pop.raw_objectives
     pop.track_optima()
 
-    assert bool(pop.extrema_true_valid[1]) is True
-    assert np.isclose(pop.extrema_true_vals[1], 0.10)
+    assert bool(pop.optima_noptimal_mask[1]) is True
+    assert np.isclose(pop.optima_scaled_points[1, 0], 0.10)
+    assert np.isclose(pop.extrema_scaled_points[1, 0], 0.10)
 
-    # Gen 2: relaxed champion becomes invalid, current pop has worse x0 (0.30..0.50),
-    # but historical true extremum (0.10, obj=11.0) is still within threshold 12.0.
-    pop.optima_noptimal_mask[1] = False
-    pop.optima_violations[1] = 1.0
+    # Gen 2: current pop has worse x0 (0.30..0.50), but incumbent (0.10, obj=11.0) is still within threshold 12.0
     pop.points[:] = np.array(
         [[[0.50, 0.5], [0.40, 0.5], [0.35, 0.5]], [[0.30, 0.5], [0.32, 0.5], [0.34, 0.5]]],
         dtype=npfloat,
@@ -265,7 +258,102 @@ def test_track_extrema_niches_independent_true_validity(rng):
     pop.penalized_objectives[:] = pop.raw_objectives
     pop.track_optima()
 
-    assert np.isclose(pop.extrema_true_vals[1], 0.10)
+    assert np.isclose(pop.optima_scaled_points[1, 0], 0.10)
+    assert np.isclose(pop.extrema_scaled_points[1, 0], 0.10)
+
+
+def _make_extrema_pop(maximize=False, is_min=True, pop_size=4):
+    pop = pp.Population(
+        num_niches=2,
+        pop_size=pop_size,
+        ndim=2,
+        stable_sort=True,
+        rng=np.random.default_rng(0),
+        include_obj_in_fitness=False,
+        niche_types=np.array([0, 1], dtype=npint),
+        niche_target_dims=np.array([-1, 0], dtype=npint),
+        niche_is_min=np.array([False, is_min], dtype=np.bool_),
+    )
+    pop.maximize = maximize
+    pop.lower_bounds[:] = 0.0
+    pop.upper_bounds[:] = 10.0
+    pop.update_hyperparameters(
+        champ_count=1,
+        elite_count=1,
+        tourn_count=1,
+        tourn_size=2,
+        mutation_prob=np.array([0.1, 0.1], dtype=npfloat),
+        mutation_sigma=np.array([0.1, 0.1], dtype=npfloat),
+        mutation_alpha=0.0,
+        crossover_prob=np.array([0.5, 0.5], dtype=npfloat),
+        niche_elitism=True,
+        noptimal_rel=0.2,
+        noptimal_abs=0.0,
+        violation_factor=10.0,
+        mutation_scaler=np.ones(2, dtype=npfloat),
+    )
+    pop._load_optimum(np.empty([], dtype=npfloat), -np.inf if maximize else np.inf, 0.0, 0.0)
+    return pop
+
+
+def test_pareto_knee_selection_and_guards():
+    """Convex front picks knee; 2-point and concave fronts fall back to strict extremum."""
+    # 1. Convex front: opt=(1.0, obj=10.0), threshold=12.0, ext=(0.0, obj=12.0), knee=(0.1, obj=10.2)
+    pop = _make_extrema_pop(maximize=False, is_min=True, pop_size=3)
+    pop.points[:] = np.array(
+        [[[1.0, 0.0], [0.8, 0.0], [0.6, 0.0]], [[0.0, 0.0], [0.1, 0.0], [0.5, 0.0]]],
+        dtype=npfloat,
+    )
+    pop._scale_points()
+    pop.raw_objectives[:] = np.array([[10.0, 10.1, 10.15], [12.0, 10.2, 10.18]], dtype=npfloat)
+    pop.violations[:] = 0.0
+    pop.penalized_objectives[:] = pop.raw_objectives
+    pop.track_optima()
+
+    assert np.isclose(pop.extrema_scaled_points[1, 0], 0.0)
+    assert np.isclose(pop.optima_scaled_points[1, 0], 0.1)
+
+    # 2. Two-point front (only opt and strict ext): must fall back to strict extremum, not optimum
+    pop2 = _make_extrema_pop(maximize=False, is_min=True, pop_size=2)
+    pop2.points[:] = np.array([[[1.0, 0.0], [1.0, 0.0]], [[0.0, 0.0], [1.0, 0.0]]], dtype=npfloat)
+    pop2._scale_points()
+    pop2.raw_objectives[:] = np.array([[10.0, 10.0], [12.0, 10.0]], dtype=npfloat)
+    pop2.violations[:] = 0.0
+    pop2.penalized_objectives[:] = pop2.raw_objectives
+    pop2.track_optima()
+
+    assert np.isclose(pop2.extrema_scaled_points[1, 0], 0.0)
+    assert np.isclose(pop2.optima_scaled_points[1, 0], 0.0)
+
+    # 3. Concave front (interior point above chord: x_norm=0.5, c_norm=0.8 -> score=1.3 > 1.0): falls back to extremum
+    pop3 = _make_extrema_pop(maximize=False, is_min=True, pop_size=3)
+    pop3.points[:] = np.array(
+        [[[1.0, 0.0], [1.0, 0.0], [1.0, 0.0]], [[0.0, 0.0], [0.5, 0.0], [1.0, 0.0]]],
+        dtype=npfloat,
+    )
+    pop3._scale_points()
+    pop3.raw_objectives[:] = np.array([[10.0, 10.0, 10.0], [12.0, 11.6, 10.0]], dtype=npfloat)
+    pop3.violations[:] = 0.0
+    pop3.penalized_objectives[:] = pop3.raw_objectives
+    pop3.track_optima()
+
+    assert np.isclose(pop3.extrema_scaled_points[1, 0], 0.0)
+    assert np.isclose(pop3.optima_scaled_points[1, 0], 0.0)
+
+    # 4. Maximize obj & dim_k: opt=(0.0, obj=10.0), threshold=8.0, ext=(1.0, obj=8.0), knee=(0.9, obj=9.8)
+    pop4 = _make_extrema_pop(maximize=True, is_min=False, pop_size=3)
+    pop4.points[:] = np.array(
+        [[[0.0, 0.0], [0.2, 0.0], [0.4, 0.0]], [[1.0, 0.0], [0.9, 0.0], [0.5, 0.0]]],
+        dtype=npfloat,
+    )
+    pop4._scale_points()
+    pop4.raw_objectives[:] = np.array([[10.0, 9.9, 9.85], [8.0, 9.8, 9.82]], dtype=npfloat)
+    pop4.violations[:] = 0.0
+    pop4.penalized_objectives[:] = pop4.raw_objectives
+    pop4.track_optima()
+
+    assert np.isclose(pop4.extrema_scaled_points[1, 0], 1.0)
+    assert np.isclose(pop4.optima_scaled_points[1, 0], 0.9)
 
 
 def test_generate_offspring_and_elitism(population_instance):

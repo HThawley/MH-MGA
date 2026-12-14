@@ -31,10 +31,12 @@ class Population:
         "optima_penalized_objectives",
         "optima_fitnesses",
         "optima_noptimal_mask",
-        "extrema_true_points",
-        "extrema_true_vals",
-        "extrema_true_penalized_objectives",
-        "extrema_true_valid",
+        "extrema_points",
+        "extrema_scaled_points",
+        "extrema_raw_objectives",
+        "extrema_violations",
+        "extrema_penalized_objectives",
+        "extrema_noptimal_mask",
     )
 
     _POP_ARRAYS = (
@@ -104,8 +106,6 @@ class Population:
         self.space_scaler = np.ones((1, ndim), dtype=npfloat)
         self.objective_scaler = npfloat(1.0)
         self.fitness_method = 2
-        self.extrema_epsilon_rel = npfloat(1e-3)
-        self.extrema_epsilon_abs = npfloat(1e-6)
         self.do_skew_mutation = False
         self.use_cx_two_point = self.ndim > 2
 
@@ -134,12 +134,11 @@ class Population:
         self.optima_penalized_objectives = np.zeros(self.num_niches, dtype=npfloat)
         self.optima_fitnesses = np.zeros(self.num_niches, dtype=npfloat)
         self.optima_noptimal_mask = np.zeros(self.num_niches, dtype=np.bool_)
-        self.extrema_true_points = np.zeros((self.num_niches, self.ndim), dtype=npfloat)
-        self.extrema_true_vals = np.zeros(self.num_niches, dtype=npfloat)
-        self.extrema_true_penalized_objectives = np.full(
-            self.num_niches, -np.inf if self.maximize else np.inf, dtype=npfloat
-        )
-        self.extrema_true_valid = np.zeros(self.num_niches, dtype=np.bool_)
+        self.extrema_points = np.zeros((self.num_niches, self.ndim), dtype=npfloat)
+        self.extrema_raw_objectives = np.zeros(self.num_niches, dtype=npfloat)
+        self.extrema_violations = np.zeros(self.num_niches, dtype=npfloat)
+        self.extrema_penalized_objectives = np.zeros(self.num_niches, dtype=npfloat)
+        self.extrema_noptimal_mask = np.zeros(self.num_niches, dtype=np.bool_)
         self.noptimal_threshold = npfloat(0.0)
         self.current_optimum = npfloat(0.0)
         self._allocate_scaled_arrays()
@@ -356,8 +355,6 @@ class Population:
         noptimal_abs: float,
         violation_factor: float,
         mutation_scaler: np.ndarray,
-        extrema_epsilon_rel: float,
-        extrema_epsilon_abs: float,
     ):
         self.champ_count = int(champ_count)
         self.elite_count = int(elite_count)
@@ -373,8 +370,6 @@ class Population:
         self.noptimal_abs = npfloat(noptimal_abs)
         self.violation_factor = npfloat(violation_factor)
         self.mutation_scaler[:] = mutation_scaler.astype(npfloat)
-        self.extrema_epsilon_rel = npfloat(extrema_epsilon_rel)
-        self.extrema_epsilon_abs = npfloat(extrema_epsilon_abs)
 
         self.do_skew_mutation = abs(float(self.mutation_alpha)) > 1e-3
         self.dither_probabilities()
@@ -606,7 +601,7 @@ class Population:
             if self.optima_noptimal_mask[i]:
                 self.points[i, 0, :] = self.optima_points[i]
                 if self.niche_types[i] == 1 and self.pop_size > 1:
-                    self.points[i, 1, :] = self.extrema_true_points[i]
+                    self.points[i, 1, :] = self.extrema_points[i]
             else:
                 self.points[i, 0, :] = self.optima_points[0]
 
@@ -623,6 +618,25 @@ class Population:
         self.optima_penalized_objectives[target_niche] = self.penalized_objectives[source_niche, source_ind]
         self.optima_fitnesses[target_niche] = self.fitnesses[source_niche, source_ind]
         self.optima_noptimal_mask[target_niche] = self.noptimal_mask[source_niche, source_ind]
+
+    def _set_extremum(self, target_niche: int, source_niche: int, source_ind: int):
+        """Copies an individual's state into the strict extrema history arrays."""
+        self.extrema_points[target_niche, :] = self.points[source_niche, source_ind]
+        self.extrema_scaled_points[target_niche, :] = self.scaled_points[source_niche, source_ind]
+        self.extrema_raw_objectives[target_niche] = self.raw_objectives[source_niche, source_ind]
+        self.extrema_violations[target_niche] = self.violations[source_niche, source_ind]
+        self.extrema_penalized_objectives[target_niche] = self.penalized_objectives[source_niche, source_ind]
+        self.extrema_noptimal_mask[target_niche] = self.noptimal_mask[source_niche, source_ind]
+
+    def _copy_extremum_to_optimum(self, niche: int):
+        """Sets a niche's reported noptimum to its strict extremum."""
+        self.optima_points[niche, :] = self.extrema_points[niche]
+        self.optima_scaled_points[niche, :] = self.extrema_scaled_points[niche]
+        self.optima_raw_objectives[niche] = self.extrema_raw_objectives[niche]
+        self.optima_violations[niche] = self.extrema_violations[niche]
+        self.optima_penalized_objectives[niche] = self.extrema_penalized_objectives[niche]
+        self.optima_fitnesses[niche] = npfloat(0.0)
+        self.optima_noptimal_mask[niche] = self.extrema_noptimal_mask[niche]
 
     def track_optima(self):
         self._update_feasible_mask()
@@ -659,6 +673,10 @@ class Population:
 
     def _track_extrema_niches(self):
         sentinel = npfloat(-np.inf if self.maximize else np.inf)
+        c_opt = npfloat(self.current_optimum)
+        c_span = npfloat(
+            (c_opt - self.noptimal_threshold) if self.maximize else (self.noptimal_threshold - c_opt)
+        )
 
         for i in range(1, self.num_niches):
             if self.niche_types[i] != 1:
@@ -667,31 +685,19 @@ class Population:
             dim_k = int(self.niche_target_dims[i])
             is_min = bool(self.niche_is_min[i])
 
-            if self.maximize:
-                champ_nopt = bool(
-                    self.optima_noptimal_mask[i]
-                    and self.optima_violations[i] == 0.0
-                    and self.optima_penalized_objectives[i] >= self.noptimal_threshold
+            ext_valid = bool(
+                self.extrema_noptimal_mask[i]
+                and self.extrema_violations[i] == 0.0
+                and (
+                    self.extrema_penalized_objectives[i] >= self.noptimal_threshold
+                    if self.maximize
+                    else self.extrema_penalized_objectives[i] <= self.noptimal_threshold
                 )
-                true_nopt = bool(
-                    self.extrema_true_valid[i]
-                    and self.extrema_true_penalized_objectives[i] >= self.noptimal_threshold
-                )
-            else:
-                champ_nopt = bool(
-                    self.optima_noptimal_mask[i]
-                    and self.optima_violations[i] == 0.0
-                    and self.optima_penalized_objectives[i] <= self.noptimal_threshold
-                )
-                true_nopt = bool(
-                    self.extrema_true_valid[i]
-                    and self.extrema_true_penalized_objectives[i] <= self.noptimal_threshold
-                )
+            )
+            ext_val = npfloat(self.extrema_scaled_points[i, dim_k] if ext_valid else 0.0)
+            ext_obj = npfloat(self.extrema_penalized_objectives[i] if ext_valid else sentinel)
 
-            true_val = npfloat(self.extrema_true_vals[i] if true_nopt else 0.0)
-            true_obj = npfloat(self.extrema_true_penalized_objectives[i] if true_nopt else sentinel)
-
-            has_true, true_val, true_obj, true_gi, true_gj = _find_true_extremum_njit(
+            has_true, _, _, true_gi, true_gj = _find_true_extremum_njit(
                 self.scaled_points,
                 self.penalized_objectives,
                 self.feasible_mask,
@@ -699,9 +705,9 @@ class Population:
                 dim_k,
                 is_min,
                 self.maximize,
-                true_nopt,
-                true_val,
-                true_obj,
+                ext_valid,
+                ext_val,
+                ext_obj,
             )
 
             if not has_true:
@@ -710,33 +716,51 @@ class Population:
                     if self.maximize
                     else np.argmin(self.penalized_objectives[i])
                 )
+                self._set_extremum(i, i, best_j)
+                self.extrema_noptimal_mask[i] = False
                 self._set_optimum(i, i, best_j)
-                self.extrema_true_points[i, :] = self.points[i, best_j]
-                self.extrema_true_vals[i] = self.scaled_points[i, best_j, dim_k]
-                self.extrema_true_penalized_objectives[i] = self.penalized_objectives[i, best_j]
-                self.extrema_true_valid[i] = False
                 self.optima_noptimal_mask[i] = False
                 continue
 
-            self.extrema_true_vals[i] = true_val
-            self.extrema_true_penalized_objectives[i] = true_obj
-            self.extrema_true_valid[i] = True
             if true_gi != -1:
-                self.extrema_true_points[i, :] = self.points[true_gi, true_gj]
+                self._set_extremum(i, true_gi, true_gj)
+            self.extrema_noptimal_mask[i] = True
 
-            eff_epsilon = npfloat(abs(true_val) * self.extrema_epsilon_rel + self.extrema_epsilon_abs)
-            best_obj = sentinel
-            best_val = true_val
-            has_champ = False
+            # Choose reported noptimum as the Pareto knee (min x_norm + c_norm to utopia)
+            x_ext = npfloat(self.extrema_scaled_points[i, dim_k])
+            x_opt = npfloat(self.optima_scaled_points[0, dim_k])
+            x_span = npfloat((x_opt - x_ext) if is_min else (x_ext - x_opt))
 
-            if champ_nopt:
-                inc_val = self.optima_scaled_points[i, dim_k]
-                if ((inc_val - true_val) if is_min else (true_val - inc_val)) <= eff_epsilon:
-                    has_champ = True
-                    best_obj = self.optima_penalized_objectives[i]
-                    best_val = inc_val
+            if x_span <= npfloat(0.0) or c_span <= npfloat(0.0):
+                self._copy_extremum_to_optimum(i)
+                continue
 
-            champ_gi, champ_gj = _find_relaxed_champion_njit(
+            c_ext = npfloat(self.extrema_penalized_objectives[i])
+            best_score = npfloat(max(0.0, ((c_opt - c_ext) if self.maximize else (c_ext - c_opt)) / c_span))
+            best_x_norm = npfloat(0.0)
+            inc_knee_wins = False
+
+            inc_valid = bool(
+                self.optima_noptimal_mask[i]
+                and self.optima_violations[i] == 0.0
+                and (
+                    self.optima_penalized_objectives[i] >= self.noptimal_threshold
+                    if self.maximize
+                    else self.optima_penalized_objectives[i] <= self.noptimal_threshold
+                )
+            )
+            if inc_valid:
+                inc_x = npfloat(self.optima_scaled_points[i, dim_k])
+                inc_c = npfloat(self.optima_penalized_objectives[i])
+                inc_x_norm = npfloat(max(0.0, ((inc_x - x_ext) if is_min else (x_ext - inc_x)) / x_span))
+                inc_c_norm = npfloat(max(0.0, ((c_opt - inc_c) if self.maximize else (inc_c - c_opt)) / c_span))
+                inc_score = npfloat(inc_x_norm + inc_c_norm)
+                if inc_score < best_score or (inc_score == best_score and inc_x_norm < best_x_norm):
+                    best_score = inc_score
+                    best_x_norm = inc_x_norm
+                    inc_knee_wins = True
+
+            knee_gi, knee_gj = _find_pareto_knee_njit(
                 self.scaled_points,
                 self.penalized_objectives,
                 self.feasible_mask,
@@ -744,17 +768,21 @@ class Population:
                 dim_k,
                 is_min,
                 self.maximize,
-                true_val,
-                eff_epsilon,
-                has_champ,
-                best_obj,
-                best_val,
+                x_ext,
+                x_span,
+                c_opt,
+                c_span,
+                best_score,
+                best_x_norm,
             )
 
-            self.optima_noptimal_mask[i] = champ_nopt
-            if champ_gi != -1:
-                self._set_optimum(i, champ_gi, champ_gj)
+            if knee_gi != -1:
+                self._set_optimum(i, knee_gi, knee_gj)
                 self.optima_noptimal_mask[i] = True
+            elif inc_knee_wins:
+                self.optima_noptimal_mask[i] = True
+            else:
+                self._copy_extremum_to_optimum(i)
 
     def _track_diversity_niches(self):
         for i in range(1, self.num_niches):
@@ -862,10 +890,8 @@ class Population:
         if new_niche_size < self.num_niches:
             raise ValueError(f"Cannot shrink num_niches from {self.num_niches} to {new_niche_size}")
 
-        sentinel = npfloat(-np.inf if self.maximize else np.inf)
         for attr in self._NICHE_ARRAYS:
-            fill = sentinel if attr == "extrema_true_penalized_objectives" else 0
-            setattr(self, attr, _grow_axis0(getattr(self, attr), new_niche_size, fill))
+            setattr(self, attr, _grow_axis0(getattr(self, attr), new_niche_size))
 
         self.num_niches = int(new_niche_size)
 
@@ -903,6 +929,7 @@ class Population:
     def _allocate_scaled_arrays(self):
         self.scaled_points = np.zeros((self.num_niches, self.pop_size, self.scaled_ndim), dtype=npfloat)
         self.optima_scaled_points = np.zeros((self.num_niches, self.scaled_ndim), dtype=npfloat)
+        self.extrema_scaled_points = np.zeros((self.num_niches, self.scaled_ndim), dtype=npfloat)
         centroid_cols = self.scaled_ndim + (1 if self.include_obj_in_fitness else 0)
         self.scaled_centroids = np.zeros((self.num_niches, centroid_cols), dtype=npfloat)
         self.scaled_lower_bounds = np.zeros(self.scaled_ndim, dtype=npfloat)
@@ -998,7 +1025,7 @@ def _find_true_extremum_njit(
 
 
 @njit
-def _find_relaxed_champion_njit(
+def _find_pareto_knee_njit(
     scaled_points,
     penalized_objectives,
     feasible_mask,
@@ -1006,34 +1033,34 @@ def _find_relaxed_champion_njit(
     dim_k,
     is_min,
     maximize,
-    true_val,
-    eff_epsilon,
-    has_champ,
-    best_obj,
-    best_val,
+    x_ext,
+    x_span,
+    c_opt,
+    c_span,
+    best_score,
+    best_x_norm,
 ):
-    """Finds the best-objective champion within eff_epsilon of the true extremum."""
-    champ_gi, champ_gj = -1, -1
+    """Finds the feasible n-optimal point minimizing normalized L1 distance (x_norm + c_norm) to utopia."""
+    knee_gi, knee_gj = -1, -1
+    zero = npfloat(0.0)
     num_niches, pop_size, _ = scaled_points.shape
     for gi in range(num_niches):
         for gj in range(pop_size):
             if feasible_mask[gi, gj] and noptimal_mask[gi, gj]:
                 val = scaled_points[gi, gj, dim_k]
-                dist = (val - true_val) if is_min else (true_val - val)
-                if dist <= eff_epsilon:
-                    obj = penalized_objectives[gi, gj]
-                    if not has_champ:
-                        best_obj, best_val, champ_gi, champ_gj = obj, val, gi, gj
-                        has_champ = True
-                    else:
-                        obj_diff = (obj - best_obj) if maximize else (best_obj - obj)
-                        if obj_diff > 0.0:
-                            best_obj, best_val, champ_gi, champ_gj = obj, val, gi, gj
-                        elif obj_diff == 0.0:
-                            val_diff = (best_val - val) if is_min else (val - best_val)
-                            if val_diff > 0.0:
-                                best_val, champ_gi, champ_gj = val, gi, gj
-    return champ_gi, champ_gj
+                obj = penalized_objectives[gi, gj]
+                x_norm = ((val - x_ext) if is_min else (x_ext - val)) / x_span
+                if x_norm < zero:
+                    x_norm = zero
+                c_norm = ((c_opt - obj) if maximize else (obj - c_opt)) / c_span
+                if c_norm < zero:
+                    c_norm = zero
+                score = x_norm + c_norm
+                if score < best_score or (score == best_score and x_norm < best_x_norm):
+                    best_score = score
+                    best_x_norm = x_norm
+                    knee_gi, knee_gj = gi, gj
+    return knee_gi, knee_gj
 
 
 @njit
@@ -1091,7 +1118,6 @@ def load_problem_to_population(
     population.scaling_in_obj_func = problem.return_scaled
     population.lower_bounds = problem.lower_bounds
     population.upper_bounds = problem.upper_bounds
-    population.extrema_true_penalized_objectives[:] = -np.inf if problem.maximize else np.inf
 
     if problem.return_scaled and problem.scaled_ndim != population.scaled_ndim:
         population.scaled_ndim = int(problem.scaled_ndim)
