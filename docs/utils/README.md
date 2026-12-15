@@ -8,14 +8,17 @@ The `mga.utils` subpackage provides supporting infrastructure for running, monit
 ## Module Breakdown
 
 ### 1. [`logger.py`](../../src/mga/utils/logger.py)
-- **`FilePrinter`**: Buffered CSV writer that periodically flushes rows to disk using a temporary-file copy/replace pattern to reduce corruption risk on interruption.
-- **`Logger`**: Manages six CSV outputs per run prefix:
+- **`FilePrinter`**: Buffered CSV writer with lazy file creation (files are only created on the first non-empty flush, preventing empty `*-noptima.csv` / `*-extrema.csv` files early in a run) and a temporary-file copy/replace pattern to reduce corruption risk on interruption.
+- **`Logger`**: Manages nine CSV outputs per run prefix:
   - `*-niche_metrics.csv`: Per-iteration objective, penalty, n-optimality, and fitness for every niche champion.
   - `*-diversity.csv`: Per-iteration VESA, Shannon index, and fitness spread statistics.
   - `*-extrema_tracking.csv`: Per-iteration `extremum`, `knee`, `optimum_ref`, `extremum_obj`, `knee_obj`, and `optimal_obj` for all extrema niches.
-  - `*-evolution.csv`: Detailed per-iteration coordinates of all niche champions (when `detailed=True`).
+  - `*-noptima_history.csv`: Per-iteration coordinates and metrics of all niche champions / Pareto knee points (when `detailed=True`).
+  - `*-extrema_history.csv`: Per-iteration coordinates and metrics of strict extrema for all extrema niches (when `detailed=True`).
   - `*-noptima.csv`: Final summary table of all niche n-optima written on `finalize()`.
   - `*-extrema.csv`: Final summary table of identified extrema (strict extremum tie-broken by objective) for all extrema niches written on `finalize()`.
+  - `*-pareto_fronts.csv`: Final 0th Pareto front (`front_idx`, `extremum_val`, `objective`, `is_extremum`, `is_knee`, coordinates) for each extrema niche written on `finalize()`.
+  - `*-niche_metadata.csv`: Final lookup table mapping `niche_id` to `niche_type` (`optimal`/`extreme`/`diverse`), `dim_k`, and `is_min` written on `finalize()`.
 
 ### 2. [`termination.py`](../../src/mga/utils/termination.py)
 Composable stopping criteria inheriting from `Convergence` (callable with the `MGAProblem` instance, returning `True` when satisfied):

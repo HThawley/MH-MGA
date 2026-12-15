@@ -40,16 +40,38 @@ def test_mga_init_with_logger(mock_problem, tmp_path):
     mga_prob.add_niches(extrema_dims="all-min", diversity=2)
     mga_prob.update_hyperparameters(max_iter=3, pop_size=10)
     mga_prob.step()
+
+    # Final-only files must not be created empty before finalize/get_results
+    assert not (tmp_path / "run-noptima.csv").exists()
+    assert not (tmp_path / "run-extrema.csv").exists()
+    assert not (tmp_path / "run-pareto_fronts.csv").exists()
+    assert not (tmp_path / "run-niche_metadata.csv").exists()
+
     mga_prob.get_results()
 
     assert (tmp_path / "run-niche_metrics.csv").exists()
     assert (tmp_path / "run-diversity.csv").exists()
+    assert (tmp_path / "run-noptima_history.csv").exists()
+    assert (tmp_path / "run-extrema_history.csv").exists()
     assert (tmp_path / "run-noptima.csv").exists()
     extrema_file = tmp_path / "run-extrema.csv"
     assert extrema_file.exists()
     lines = extrema_file.read_text().strip().splitlines()
     # Header + 1 row per extrema niche (mock_problem has scaled_ndim=3)
     assert len(lines) == 1 + 3
+
+    pareto_file = tmp_path / "run-pareto_fronts.csv"
+    assert pareto_file.exists()
+    assert len(pareto_file.read_text().strip().splitlines()) >= 1 + 3
+
+    meta_file = tmp_path / "run-niche_metadata.csv"
+    assert meta_file.exists()
+    meta_lines = meta_file.read_text().strip().splitlines()
+    # Header + 1 optimal + 3 extrema + 2 diversity = 7 lines
+    assert len(meta_lines) == 1 + 6
+    assert meta_lines[1].startswith("optimum,optimal,")
+    assert meta_lines[2].startswith("nopt1,extreme,")
+    assert meta_lines[5].startswith("nopt4,diverse,")
 
 
 def test_add_niches_extrema_and_diversity(mga_instance):

@@ -8,7 +8,7 @@ def plot_opt_path_2d(file_prefix, ax=None):
     if ax is None:
         fig, ax = plt.subplots(figsize=(5, 5))
 
-    df = pd.read_csv(f"{file_prefix}-evolution.csv")
+    df = pd.read_csv(f"{file_prefix}-noptima_history.csv")
 
     for i, niche in enumerate(df["niche_id"].unique()):
         ax.plot(

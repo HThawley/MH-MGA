@@ -2,7 +2,7 @@ import numpy as np
 from pathlib import Path
 from csv import writer
 from shutil import copyfile
-from os import remove, mkdir
+from os import remove
 from os.path import exists
 from collections.abc import Collection
 
@@ -30,11 +30,12 @@ class FilePrinter:
         self.file_name = file_name
         self.temp_file_path = "-temp.".join(self.file_name.split("."))
         self.save_freq = save_freq
+        self.header = header
+        self.resume = resume
+        self.create_dir = create_dir
+        self._initialized = False
         self.call_count = 0
         self.buffer = []
-
-        if not resume or not not exists(self.file_name):
-            self._create_file(header, create_dir)
 
     def __call__(self, data_rows: list[list]):
         """
@@ -73,6 +74,10 @@ class FilePrinter:
         """
         if self.buffer:
             print("\rWriting logs to disk... Do not interrupt.", end="")
+            if not self._initialized:
+                if not self.resume or not exists(self.file_name):
+                    self._create_file(self.header, self.create_dir)
+                self._initialized = True
             self._copy_and_replace()
             print("\r" + " " * 50, end="\r")
             self.buffer = []
@@ -82,8 +87,8 @@ class FilePrinter:
         Creates a new, empty log file with an optional header.
         """
         p = Path(self.file_name)
-        if create_dir and not exists(p.parent):
-            mkdir(p.parent)
+        if create_dir:
+            p.parent.mkdir(parents=True, exist_ok=True)
 
         with open(self.file_name, "w", newline="") as f:
             if header is not None:
@@ -128,6 +133,7 @@ class Logger:
                 "sum_fit", "mean_fit",
             ],
             resume=resume,
+            create_dir=create_dir,
         )
 
         self.extrema_printer = FilePrinter(
@@ -139,36 +145,62 @@ class Logger:
                 "extremum_obj", "knee_obj", "optimal_obj",
             ],
             resume=resume,
+            create_dir=create_dir,
         )
 
-        if self.detailed:
-            header = ["iter", "niche_id", "objective", "penalties", "noptimal", "fitness"]
-            header += [f"x_{i}" for i in range(ndim)] if ndim > 0 else ["..."]
+        x_cols = [f"x_{i}" for i in range(ndim)] if ndim > 0 else ["..."]
 
-            self.evolution_printer = FilePrinter(
-                file_name=f"{file_prefix}-evolution.csv",
+        if self.detailed:
+            self.noptima_history_printer = FilePrinter(
+                file_name=f"{file_prefix}-noptima_history.csv",
                 save_freq=save_freq,
-                header=header,
+                header=["iter", "niche_id", "objective", "penalties", "noptimal", "fitness"] + x_cols,
                 resume=resume,
+                create_dir=create_dir,
+            )
+
+            self.extrema_history_printer = FilePrinter(
+                file_name=f"{file_prefix}-extrema_history.csv",
+                save_freq=save_freq,
+                header=["iter", "niche_id", "dim_k", "is_min", "extremum", "objective", "penalties", "noptimal"]
+                + x_cols,
+                resume=resume,
+                create_dir=create_dir,
             )
 
         self.noptima_printer = FilePrinter(
             file_name=f"{file_prefix}-noptima.csv",
             save_freq=-1,  # Only writes once at the end
-            header=[
-                "niche_id", "objective", "penalties", "noptimal", "fitness"
-            ] + [f"x_{i}" for i in range(ndim)],
+            header=["niche_id", "objective", "penalties", "noptimal", "fitness"] + x_cols,
             resume=False,  # Always overwrite final results
+            create_dir=create_dir,
         )
 
         self.extrema_results_printer = FilePrinter(
             file_name=f"{file_prefix}-extrema.csv",
             save_freq=-1,  # Only writes once at the end
-            header=[
-                "niche_id", "dim_k", "is_min", "extremum",
-                "objective", "penalties", "noptimal",
-            ] + [f"x_{i}" for i in range(ndim)],
+            header=["niche_id", "dim_k", "is_min", "extremum", "objective", "penalties", "noptimal"] + x_cols,
             resume=False,  # Always overwrite final results
+            create_dir=create_dir,
+        )
+
+        self.pareto_fronts_printer = FilePrinter(
+            file_name=f"{file_prefix}-pareto_fronts.csv",
+            save_freq=-1,  # Only writes once at the end
+            header=[
+                "niche_id", "dim_k", "is_min", "front_idx",
+                "extremum_val", "objective", "penalties", "is_extremum", "is_knee",
+            ] + x_cols,
+            resume=False,  # Always overwrite final results
+            create_dir=create_dir,
+        )
+
+        self.niche_metadata_printer = FilePrinter(
+            file_name=f"{file_prefix}-niche_metadata.csv",
+            save_freq=-1,  # Only writes once at the end
+            header=["niche_id", "niche_type", "dim_k", "is_min"],
+            resume=False,  # Always overwrite final results
+            create_dir=create_dir,
         )
 
     def log_iteration(self, iteration: int, population):
@@ -212,9 +244,9 @@ class Logger:
         if extrema_data:
             self.extrema_printer(extrema_data)
 
-        # Log detailed evolution of best points
+        # Log detailed coordinate history of n-optima (knee points) and strict extrema
         if self.detailed:
-            evolution_data = [
+            noptima_hist = [
                 [
                     iteration,
                     f"nopt{i}" if i > 0 else "optimum",
@@ -225,7 +257,24 @@ class Logger:
                 ] + population.optima_points[i].tolist()
                 for i in range(population.num_niches)
             ]
-            self.evolution_printer(evolution_data)
+            self.noptima_history_printer(noptima_hist)
+
+            extrema_hist = [
+                [
+                    iteration,
+                    f"nopt{i}",
+                    int(population.niche_target_dims[i]),
+                    int(population.niche_is_min[i]),
+                    population.extrema_scaled_points[i, int(population.niche_target_dims[i])],
+                    population.extrema_raw_objectives[i],
+                    population.extrema_violations[i] * population.violation_factor,
+                    int(population.extrema_noptimal_mask[i]),
+                ] + population.extrema_points[i].tolist()
+                for i in range(1, population.num_niches)
+                if population.niche_types[i] == 1
+            ]
+            if extrema_hist:
+                self.extrema_history_printer(extrema_hist)
 
     def finalize(self, population):
         """
@@ -263,14 +312,33 @@ class Logger:
         if extrema_rows:
             self.extrema_results_printer(extrema_rows)
 
+        # Write 0th Pareto fronts for extrema niches and niche metadata lookup
+        pareto_rows = _extract_pareto_front_rows(population)
+        if pareto_rows:
+            self.pareto_fronts_printer(pareto_rows)
+
+        metadata_rows = [
+            [
+                f"nopt{i}" if i > 0 else "optimum",
+                _NICHE_TYPE_NAMES.get(int(population.niche_types[i]), "unknown"),
+                int(population.niche_target_dims[i]) if population.niche_types[i] == 1 else "",
+                int(population.niche_is_min[i]) if population.niche_types[i] == 1 else "",
+            ]
+            for i in range(population.num_niches)
+        ]
+        self.niche_metadata_printer(metadata_rows)
+
         # Flush all remaining data in buffers
         self.niche_metrics_printer._flush()
         self.diversity_printer._flush()
         self.extrema_printer._flush()
         if self.detailed:
-            self.evolution_printer._flush()
+            self.noptima_history_printer._flush()
+            self.extrema_history_printer._flush()
         self.noptima_printer._flush()
         self.extrema_results_printer._flush()
+        self.pareto_fronts_printer._flush()
+        self.niche_metadata_printer._flush()
         print("Logging complete.")
 
     def _calculate_diversity_metrics(self, iteration: int, population) -> list:
@@ -287,3 +355,94 @@ class Logger:
             diversity.sum_of_fitness(population.fitnesses, population.noptimal_mask),
             population.mean_fitness,
         ]
+
+
+_NICHE_TYPE_NAMES = {0: "optimal", 1: "extreme", 2: "diverse"}
+
+
+def _extract_pareto_front_rows(population) -> list[list]:
+    """Builds 0th Pareto front rows across all feasible n-optimal points for each extrema niche."""
+    rows = []
+    valid_mask = population.feasible_mask & population.noptimal_mask
+    pop_gi, pop_gj = np.nonzero(valid_mask)
+    pop_scaled = population.scaled_points[pop_gi, pop_gj]
+    pop_points = population.points[pop_gi, pop_gj]
+    pop_raw = population.raw_objectives[pop_gi, pop_gj]
+    pop_pen = population.violations[pop_gi, pop_gj] * population.violation_factor
+    pop_obj = population.penalized_objectives[pop_gi, pop_gj]
+
+    for i in range(1, population.num_niches):
+        if population.niche_types[i] != 1:
+            continue
+        dim_k = int(population.niche_target_dims[i])
+        is_min = bool(population.niche_is_min[i])
+
+        candidates = [
+            (
+                float(pop_scaled[idx, dim_k]),
+                float(pop_obj[idx]),
+                float(pop_raw[idx]),
+                float(pop_pen[idx]),
+                pop_points[idx],
+            )
+            for idx in range(len(pop_gi))
+        ]
+        if population.optima_noptimal_mask[0] and population.optima_violations[0] == 0.0:
+            candidates.append((
+                float(population.optima_scaled_points[0, dim_k]),
+                float(population.optima_penalized_objectives[0]),
+                float(population.optima_raw_objectives[0]),
+                float(population.optima_violations[0] * population.violation_factor),
+                population.optima_points[0],
+            ))
+        if population.extrema_noptimal_mask[i]:
+            candidates.append((
+                float(population.extrema_scaled_points[i, dim_k]),
+                float(population.extrema_penalized_objectives[i]),
+                float(population.extrema_raw_objectives[i]),
+                float(population.extrema_violations[i] * population.violation_factor),
+                population.extrema_points[i],
+            ))
+        if population.optima_noptimal_mask[i]:
+            candidates.append((
+                float(population.optima_scaled_points[i, dim_k]),
+                float(population.optima_penalized_objectives[i]),
+                float(population.optima_raw_objectives[i]),
+                float(population.optima_violations[i] * population.violation_factor),
+                population.optima_points[i],
+            ))
+
+        if not candidates:
+            continue
+
+        candidates.sort(
+            key=lambda c: (
+                c[0] if is_min else -c[0],
+                -c[1] if population.maximize else c[1],
+            )
+        )
+        ext_val = float(population.extrema_scaled_points[i, dim_k])
+        ext_obj = float(population.extrema_penalized_objectives[i])
+        knee_val = float(population.optima_scaled_points[i, dim_k])
+        knee_obj = float(population.optima_penalized_objectives[i])
+
+        best_c_key = np.inf
+        front_idx = 0
+        for x_val, obj_val, raw_val, pen_val, pt in candidates:
+            c_key = -obj_val if population.maximize else obj_val
+            if c_key < best_c_key:
+                best_c_key = c_key
+                rows.append([
+                    f"nopt{i}",
+                    dim_k,
+                    int(is_min),
+                    front_idx,
+                    x_val,
+                    raw_val,
+                    pen_val,
+                    int(x_val == ext_val and obj_val == ext_obj),
+                    int(x_val == knee_val and obj_val == knee_obj),
+                ] + pt.tolist())
+                front_idx += 1
+
+    return rows
