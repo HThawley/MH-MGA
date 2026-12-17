@@ -10,6 +10,12 @@ from mga.problem_definition import OptimizationProblem
 from mga.population import Population, load_problem_to_population
 from mga.utils.logger import Logger
 from mga.evaluator import construct
+from mga.directions import (
+    axes_to_directions,
+    deduplicate_directions,
+    direction_to_axis,
+    resolve_directions,
+)
 
 
 _SENTINEL = object()
@@ -87,8 +93,7 @@ class MGAProblem:
 
         # Niche Configuration Recipe
         self.niche_types = [0]          # 0: optimum, 1: extrema, 2: diversity
-        self.niche_target_dims = [-1]   # -1: None, >=0: scaled_dim index
-        self.niche_is_min = [False]
+        self.niche_directions: list[np.ndarray | None] = [None]
         self.num_niches = 1
 
         if x0 is None:
@@ -158,103 +163,137 @@ class MGAProblem:
                 return int(self.space_scaler.shape[1])
         return int(self.problem.ndim)
 
+    @property
+    def niche_target_dims(self) -> list[int]:
+        """Backwards-compatible view returning axis index for axis-aligned extrema niches, else -1."""
+        dims: list[int] = []
+        for ntype, dvec in zip(self.niche_types, self.niche_directions):
+            if ntype == 1 and dvec is not None:
+                dim_k, _ = direction_to_axis(dvec)
+                dims.append(dim_k)
+            else:
+                dims.append(-1)
+        return dims
+
+    @property
+    def niche_is_min(self) -> list[bool]:
+        """Backwards-compatible view returning True for negative axis-aligned extrema niches, else False."""
+        mins: list[bool] = []
+        for ntype, dvec in zip(self.niche_types, self.niche_directions):
+            if ntype == 1 and dvec is not None:
+                _, is_min = direction_to_axis(dvec)
+                mins.append(is_min)
+            else:
+                mins.append(False)
+        return mins
+
     def add_diversity_niches(self, num_niches: int):
         """Adds standard centroid-repulsion diversity niches."""
         typing.sanitize_type(num_niches, "integer", "num_niches")
         typing.sanitize_range(num_niches, "num_niches", ge=1)
 
         self.niche_types.extend([2] * num_niches)
-        self.niche_target_dims.extend([-1] * num_niches)
-        self.niche_is_min.extend([False] * num_niches)
+        self.niche_directions.extend([None] * num_niches)
         self.num_niches += num_niches
 
         if self._is_populated:
             self.population.add_diversity_niches(num_niches)
 
-    def add_extrema_niches(self, target_dims: np.ndarray, is_min: np.ndarray):
-        """Adds dedicated directional search niches for specific scaled dimensions."""
-        target_dims = np.asarray(target_dims, dtype=npint)
-        is_min = np.asarray(is_min, dtype=np.bool_)
-
-        if len(target_dims) != len(is_min):
-            raise ValueError("Length of 'target_dims' and 'is_min' must match.")
-
-        # Filter against global bounds to clamp valid dimensions
-        valid_mask = (target_dims >= 0) & (target_dims < self.scaled_ndim)
-        target_dims = target_dims[valid_mask]
-        is_min = is_min[valid_mask]
-
-        if len(target_dims) == 0:
+    def add_extrema_directions(
+        self,
+        directions,
+        *,
+        deduplicate: bool = True,
+        cos_tol: float = 1e-6,
+        **generator_kwargs,
+    ):
+        """
+        Adds dedicated directional extrema niches in scaled space.
+        `directions` may be a (K, scaled_ndim) array, a registered preset string
+        (e.g. 'all', 'simplex', 'sobol-sphere:16', 'all+simplex'), a generator callable,
+        or a sequence of specifications.
+        """
+        resolved = resolve_directions(
+            directions,
+            self.scaled_ndim,
+            rng=self.rng,
+            deduplicate=deduplicate,
+            cos_tol=cos_tol,
+            **generator_kwargs,
+        )
+        if resolved.shape[0] == 0:
             return
 
-        # Deduplicate internally within the new request
-        unique_pairs = np.unique(np.column_stack((target_dims, is_min)), axis=0)
-        req_dims = unique_pairs[:, 0]
-        req_is_min = unique_pairs[:, 1].astype(np.bool_)
+        if deduplicate:
+            existing_list = [
+                d for ntype, d in zip(self.niche_types, self.niche_directions)
+                if ntype == 1 and d is not None
+            ]
+            existing = np.vstack(existing_list) if existing_list else None
+            novel_dirs = deduplicate_directions(resolved, existing, cos_tol=cos_tol)
+        else:
+            novel_dirs = resolved
 
-        # Filter against already existing extrema niches
-        existing_pairs = set()
-        for i in range(self.num_niches):
-            if self.niche_types[i] == 1:
-                existing_pairs.add((self.niche_target_dims[i], self.niche_is_min[i]))
+        if novel_dirs.shape[0] == 0:
+            return  # All requested directions already exist
 
-        novel_dims = []
-        novel_is_min = []
-        for d, m in zip(req_dims, req_is_min):
-            if (d, m) not in existing_pairs:
-                novel_dims.append(d)
-                novel_is_min.append(m)
-
-        if not novel_dims:
-            return  # All requested niches already exist
-
-        num_new = len(novel_dims)
+        num_new = novel_dirs.shape[0]
         self.niche_types.extend([1] * num_new)
-        self.niche_target_dims.extend(novel_dims)
-        self.niche_is_min.extend(novel_is_min)
+        self.niche_directions.extend([novel_dirs[r].copy() for r in range(num_new)])
         self.num_niches += num_new
 
         if self._is_populated:
-            self.population.add_extrema_niches(
-                np.array(novel_dims, dtype=npint),
-                np.array(novel_is_min, dtype=np.bool_)
-            )
+            self.population.add_extrema_directions(novel_dirs)
+
+    def add_extrema_niches(self, target_dims: np.ndarray, is_min: np.ndarray | None = None):
+        """
+        Adds dedicated directional search niches.
+        - Legacy axis signature: `add_extrema_niches(target_dims, is_min)`
+        - General direction signature: `add_extrema_niches(directions)` when `is_min is None`.
+        """
+        if is_min is None:
+            self.add_extrema_directions(target_dims)
+            return
+
+        dirs = axes_to_directions(target_dims, is_min, self.scaled_ndim)
+        if dirs.shape[0] == 0:
+            return
+        self.add_extrema_directions(dirs)
 
     def add_niches(
         self,
         diversity: int = 0,
-        extrema_dims: np.ndarray[int] | str | None = None,
+        extrema_dims: np.ndarray[int] | str | Callable | None = None,
         extrema_is_min: np.ndarray[bool] | None = None,
+        extrema_directions=None,
+        **direction_kwargs,
     ):
         """
         Dispatches niche allocation based on kwargs.
         - diversity (int): Number of standard centroid-repulsion niches to add.
-        - extrema_dims (array-like | str): Target scaled dimensions, or "all", "all-min", "all-max".
-        - extrema_is_min (array-like): Boolean mask indicating if the extremum is a minimum.
+        - extrema_directions: Unit direction matrix (K, scaled_ndim), preset string
+          (e.g. 'all', 'simplex', 'sobol-sphere:16', 'all+simplex'), generator callable,
+          or list of specifications.
+        - extrema_dims (array-like | str): Backwards-compatible alias for target scaled dimensions,
+          or any registered direction preset string ('all', 'all-min', 'all-max', etc.).
+        - extrema_is_min (array-like): Boolean mask indicating if the extremum is a minimum
+          (used with array-like `extrema_dims`).
         """
-        if extrema_dims is not None:
+        if extrema_dims is not None and extrema_directions is not None:
+            raise ValueError("Provide either 'extrema_directions' or 'extrema_dims', not both.")
+
+        if extrema_directions is not None:
+            self.add_extrema_directions(extrema_directions, **direction_kwargs)
+        elif extrema_dims is not None:
             if isinstance(extrema_dims, str):
-                d = self.scaled_ndim
-                mode = extrema_dims.lower()
-                if mode == "all":
-                    extrema_dims = np.repeat(np.arange(d), 2).astype(npint)
-                    extrema_is_min = np.tile([True, False], d).astype(np.bool_)
-                    print(f"[MHMGA] Attempting to generate all {2 * d} extrema niches.")
-                elif mode == "all-min":
-                    extrema_dims = np.arange(d, dtype=npint)
-                    extrema_is_min = np.ones(d, dtype=np.bool_)
-                    print(f"[MHMGA] Attempting to generate all {d} minimizing extrema niches.")
-                elif mode == "all-max":
-                    extrema_dims = np.arange(d, dtype=npint)
-                    extrema_is_min = np.zeros(d, dtype=np.bool_)
-                    print(f"[MHMGA] Attempting to generate all {d} maximizing extrema niches.")
-                else:
-                    raise ValueError(f"Unknown string value for 'extrema_dims': {extrema_dims}")
+                self.add_extrema_directions(extrema_dims, **direction_kwargs)
+            elif callable(extrema_dims):
+                self.add_extrema_directions(extrema_dims, **direction_kwargs)
             elif extrema_is_min is None:
                 raise ValueError("Either a special string value for 'extrema_dims' or both"
                                  "'extrema_dims' and 'extrema_is_min' must be provided.")
-
-            self.add_extrema_niches(extrema_dims, extrema_is_min)
+            else:
+                self.add_extrema_niches(extrema_dims, extrema_is_min)
 
         if diversity > 0:
             typing.sanitize_type(diversity, "integer", "diversity")
@@ -567,6 +606,12 @@ class MGAProblem:
 
     def _init_population_container(self) -> None:
         """Instantiates the Population container and binds problem, settings & hyperparameters."""
+        s_ndim = self.scaled_ndim
+        niche_dirs = np.zeros((self.num_niches, s_ndim), dtype=npfloat)
+        for i, dvec in enumerate(self.niche_directions):
+            if dvec is not None:
+                niche_dirs[i] = dvec
+
         self.population = Population(
             num_niches=self.num_niches,
             pop_size=self.pop_size,
@@ -575,8 +620,8 @@ class MGAProblem:
             stable_sort=self.stable_sort,
             include_obj_in_fitness=self.include_obj_in_fitness,
             niche_types=np.array(self.niche_types, dtype=npint),
-            niche_target_dims=np.array(self.niche_target_dims, dtype=npint),
-            niche_is_min=np.array(self.niche_is_min, dtype=np.bool_),
+            niche_directions=niche_dirs,
+            scaled_ndim=s_ndim,
         )
         load_problem_to_population(self.population, self.problem)
         self._update_population_settings()

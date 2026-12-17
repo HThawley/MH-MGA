@@ -14,9 +14,11 @@
 - **`update_settings(...)`**: Structural fitness and space settings — `include_obj_in_fitness`, `fitness_method` (`"angular"`, `"l1"`, or `"l2"`), `space_scaler` (`None`, `"bounds"`, 1D scaling vector, or 2D projection matrix), and `objective_scaler`. Guards against changing `scaled_ndim` after niches have already been allocated.
 - **`update_hyperparameters(...)`**: Evolutionary controls — `max_iter`, `pop_size`, selection counts (`champ_count`, `elite_count`, `tourn_count` with `-1` auto-fill and fractional-of-`pop_size` support), `tourn_size`, ditherable rates (`mutation_prob`, `mutation_sigma`, `crossover_prob`), `mutation_alpha` (skew-normal asymmetry), `violation_factor`, near-optimal slack (`noptimal_rel`, `noptimal_abs`), `niche_elitism`, and `mutation_scaler`.
 
-### 2. Niche Allocation (`add_niches`, `add_extrema_niches`, `add_diversity_niches`)
+### 2. Niche Allocation (`add_niches`, `add_extrema_directions`, `add_extrema_niches`, `add_diversity_niches`)
 Every `MGAProblem` starts with Niche 0 (the global cost/objective optimum). Additional niches can be appended before or between calls to `step()`:
-- **Extrema niches (type `1`)**: Dedicated directional niches minimizing or maximizing specific dimensions of the scaled space. `add_niches(extrema_dims="all" | "all-min" | "all-max")` provides shorthand allocation, with automatic deduplication against existing extrema niches.
+- **Extrema niches (type `1`)**: Dedicated directional niches maximizing $\mathbf{d}_i \cdot \mathbf{s}$ along arbitrary unit direction vectors in scaled space.
+  - `add_extrema_directions(directions, ...)` and `add_niches(extrema_directions=...)` accept an explicit `(K, scaled_ndim)` array, any registered preset string (e.g. `"all"`, `"all-min"`, `"all-max"`, `"simplex"`, `"diagonals:16"`, `"sobol-sphere:12"`, `"all+simplex"`), a custom generator callable, or a sequence mixing any of these, with automatic cosine-similarity deduplication against existing extrema niches.
+  - Backwards-compatible `add_extrema_niches(target_dims, is_min)` and `add_niches(extrema_dims=..., extrema_is_min=...)` remain fully supported (with `niche_target_dims` and `niche_is_min` exposed as derived properties).
 - **Diversity niches (type `2`)**: Standard centroid-repulsion niches that spread across the near-optimal region.
 
 ### 3. Main Optimisation Loop (`step`)

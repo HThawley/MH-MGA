@@ -6,6 +6,7 @@ import mga.commons.utils as utils
 from mga.problem_definition import OptimizationProblem
 from mga.operators import selection, crossover, mutation
 from mga.metrics import fitness, diversity
+from mga.directions import axes_to_directions, direction_to_axis, normalize_directions
 
 
 class Population:
@@ -23,6 +24,7 @@ class Population:
         "fitnesses",
         "noptimal_mask",
         "scaled_centroids",
+        "niche_directions",
         "parents",
         "optima_points",
         "optima_scaled_points",
@@ -59,21 +61,38 @@ class Population:
         rng: np.random.Generator,
         include_obj_in_fitness: bool,
         niche_types: np.ndarray,
-        niche_target_dims: np.ndarray,
-        niche_is_min: np.ndarray,
+        niche_target_dims: np.ndarray | None = None,
+        niche_is_min: np.ndarray | None = None,
+        niche_directions: np.ndarray | None = None,
+        scaled_ndim: int | None = None,
     ):
         self.num_niches = int(num_niches)
         self.pop_size = int(pop_size)
         self.ndim = int(ndim)
-        self.scaled_ndim = int(ndim)
+        if niche_directions is not None:
+            dirs = np.ascontiguousarray(niche_directions, dtype=npfloat)
+            if dirs.ndim != 2 or dirs.shape[0] != self.num_niches:
+                raise ValueError(
+                    f"'niche_directions' must have shape (num_niches={self.num_niches}, scaled_ndim). Got {dirs.shape}."
+                )
+            self.scaled_ndim = int(dirs.shape[1])
+            self.niche_directions = dirs
+        else:
+            self.scaled_ndim = int(scaled_ndim) if scaled_ndim is not None else int(ndim)
+            self.niche_directions = np.zeros((self.num_niches, self.scaled_ndim), dtype=npfloat)
+            if niche_target_dims is not None and niche_is_min is not None:
+                for i in range(self.num_niches):
+                    if niche_types[i] == 1:
+                        dim_k = int(niche_target_dims[i])
+                        if 0 <= dim_k < self.scaled_ndim:
+                            self.niche_directions[i, dim_k] = npfloat(-1.0 if niche_is_min[i] else 1.0)
+
         self.parent_size = 0
         self.stable_sort = bool(stable_sort)
         self.rng = rng
         self.include_obj_in_fitness = bool(include_obj_in_fitness)
 
-        self.niche_types = niche_types
-        self.niche_target_dims = niche_target_dims
-        self.niche_is_min = niche_is_min
+        self.niche_types = np.asarray(niche_types, dtype=npint)
         self.integrality = np.zeros(ndim, dtype=np.bool_)
         self.booleanality = np.zeros(ndim, dtype=np.bool_)
         self.maximize = False
@@ -283,6 +302,26 @@ class Population:
             noise = self.rng.normal(0.0, 1.0, size=(n_children, self.ndim)) * sigma_vals
             self.points[i, 1:, :] = (children + np.where(mut_mask, noise, 0.0)).astype(npfloat, copy=False)
 
+    @property
+    def niche_target_dims(self) -> np.ndarray:
+        """Backwards-compatible view returning axis index for axis-aligned extrema niches, else -1."""
+        dims = np.full(self.num_niches, -1, dtype=npint)
+        for i in range(self.num_niches):
+            if self.niche_types[i] == 1:
+                dim_k, _ = direction_to_axis(self.niche_directions[i])
+                dims[i] = dim_k
+        return dims
+
+    @property
+    def niche_is_min(self) -> np.ndarray:
+        """Backwards-compatible view returning True for negative axis-aligned extrema niches, else False."""
+        mins = np.zeros(self.num_niches, dtype=np.bool_)
+        for i in range(self.num_niches):
+            if self.niche_types[i] == 1:
+                _, is_min = direction_to_axis(self.niche_directions[i])
+                mins[i] = is_min
+        return mins
+
     def add_diversity_niches(self, num_new_niches: int):
         if num_new_niches <= 0:
             return
@@ -290,23 +329,36 @@ class Population:
         num_total = num_old + num_new_niches
 
         self.niche_types = np.concatenate((self.niche_types, np.full(num_new_niches, 2, dtype=npint)))
-        self.niche_target_dims = np.concatenate((self.niche_target_dims, np.full(num_new_niches, -1, dtype=npint)))
-        self.niche_is_min = np.concatenate((self.niche_is_min, np.zeros(num_new_niches, dtype=np.bool_)))
 
         self.resize(num_niches=num_total)
         self._add_niche_clean_up(num_old, num_total)
 
-    def add_extrema_niches(self, target_dims: np.ndarray, is_min: np.ndarray):
+    def add_extrema_directions(self, directions: np.ndarray):
+        """Adds dedicated directional extrema niches with unit direction vectors (K, scaled_ndim)."""
+        dirs = normalize_directions(directions, self.scaled_ndim)
+        num_new_niches = dirs.shape[0]
+        if num_new_niches == 0:
+            return
+
         num_old = self.num_niches
-        num_new_niches = len(target_dims)
         num_total = num_old + num_new_niches
 
         self.niche_types = np.concatenate((self.niche_types, np.full(num_new_niches, 1, dtype=npint)))
-        self.niche_target_dims = np.concatenate((self.niche_target_dims, np.asarray(target_dims, dtype=npint)))
-        self.niche_is_min = np.concatenate((self.niche_is_min, np.asarray(is_min, dtype=np.bool_)))
-
         self.resize(num_niches=num_total)
+        self.niche_directions[num_old:num_total] = dirs
         self._add_niche_clean_up(num_old, num_total)
+
+    def add_extrema_niches(self, target_dims: np.ndarray, is_min: np.ndarray | None = None):
+        """
+        Adds extrema niches.
+        - Legacy signature: `add_extrema_niches(target_dims, is_min)` for axis-aligned extrema.
+        - Direction signature: `add_extrema_niches(directions)` when `is_min is None`.
+        """
+        if is_min is None:
+            self.add_extrema_directions(target_dims)
+            return
+        dirs = axes_to_directions(target_dims, is_min, self.scaled_ndim)
+        self.add_extrema_directions(dirs)
 
     def _add_niche_clean_up(self, num_old: int, num_total: int):
         if (
@@ -421,10 +473,10 @@ class Population:
                 False,
             )
         elif self.niche_types[i] == 1:
-            dim_k = self.niche_target_dims[i]
+            proj_vals = np.ascontiguousarray(self.scaled_points[i] @ self.niche_directions[i], dtype=npfloat)
             selection.select_extreme(
                 out_indices,
-                np.ascontiguousarray(self.scaled_points[i, :, dim_k]),
+                proj_vals,
                 self.noptimal_mask[i],
                 self.violations[i] == 0.0,
                 self.penalized_objectives[i],
@@ -433,7 +485,7 @@ class Population:
                 0,
                 self.pop_size,
                 self.maximize,
-                not self.niche_is_min[i],
+                True,
                 self.champ_count,
                 self.elite_count,
                 self.tourn_count,
@@ -492,11 +544,12 @@ class Population:
                 )
                 self.parents[0] = flat_points[self.parent_indices]
             elif self.niche_types[i] == 1:
-                dim_k = self.niche_target_dims[i]
-                flat_dim_vals = np.ascontiguousarray(self.scaled_points[:, :, dim_k]).reshape(total_pop)
+                flat_proj_vals = np.ascontiguousarray(
+                    flat_scaled_points @ self.niche_directions[i], dtype=npfloat
+                )
                 selection.select_extreme(
                     self.parent_indices,
-                    flat_dim_vals,
+                    flat_proj_vals,
                     flat_nopt_mask,
                     flat_feas_mask,
                     flat_pen_obj,
@@ -505,7 +558,7 @@ class Population:
                     local_offset,
                     self.pop_size,
                     self.maximize,
-                    not self.niche_is_min[i],
+                    True,
                     self.champ_count,
                     self.elite_count,
                     self.tourn_count,
@@ -682,8 +735,7 @@ class Population:
             if self.niche_types[i] != 1:
                 continue
 
-            dim_k = int(self.niche_target_dims[i])
-            is_min = bool(self.niche_is_min[i])
+            direction = self.niche_directions[i]
 
             ext_valid = bool(
                 self.extrema_noptimal_mask[i]
@@ -694,7 +746,7 @@ class Population:
                     else self.extrema_penalized_objectives[i] <= self.noptimal_threshold
                 )
             )
-            ext_val = npfloat(self.extrema_scaled_points[i, dim_k] if ext_valid else 0.0)
+            ext_val = npfloat(np.dot(self.extrema_scaled_points[i], direction) if ext_valid else 0.0)
             ext_obj = npfloat(self.extrema_penalized_objectives[i] if ext_valid else sentinel)
 
             has_true, _, _, true_gi, true_gj = _find_true_extremum_njit(
@@ -702,8 +754,7 @@ class Population:
                 self.penalized_objectives,
                 self.feasible_mask,
                 self.noptimal_mask,
-                dim_k,
-                is_min,
+                direction,
                 self.maximize,
                 ext_valid,
                 ext_val,
@@ -727,9 +778,9 @@ class Population:
             self.extrema_noptimal_mask[i] = True
 
             # Choose reported noptimum as the Pareto knee (min x_norm + c_norm to utopia)
-            x_ext = npfloat(self.extrema_scaled_points[i, dim_k])
-            x_opt = npfloat(self.optima_scaled_points[0, dim_k])
-            x_span = npfloat((x_opt - x_ext) if is_min else (x_ext - x_opt))
+            x_ext = npfloat(np.dot(self.extrema_scaled_points[i], direction))
+            x_opt = npfloat(np.dot(self.optima_scaled_points[0], direction))
+            x_span = npfloat(x_ext - x_opt)
 
             if x_span <= npfloat(0.0) or c_span <= npfloat(0.0):
                 self._copy_extremum_to_optimum(i)
@@ -750,9 +801,9 @@ class Population:
                 )
             )
             if inc_valid:
-                inc_x = npfloat(self.optima_scaled_points[i, dim_k])
+                inc_x = npfloat(np.dot(self.optima_scaled_points[i], direction))
                 inc_c = npfloat(self.optima_penalized_objectives[i])
-                inc_x_norm = npfloat(max(0.0, ((inc_x - x_ext) if is_min else (x_ext - inc_x)) / x_span))
+                inc_x_norm = npfloat(max(0.0, (x_ext - inc_x) / x_span))
                 inc_c_norm = npfloat(max(0.0, ((c_opt - inc_c) if self.maximize else (inc_c - c_opt)) / c_span))
                 inc_score = npfloat(inc_x_norm + inc_c_norm)
                 if inc_score < best_score or (inc_score == best_score and inc_x_norm < best_x_norm):
@@ -765,8 +816,7 @@ class Population:
                 self.penalized_objectives,
                 self.feasible_mask,
                 self.noptimal_mask,
-                dim_k,
-                is_min,
+                direction,
                 self.maximize,
                 x_ext,
                 x_span,
@@ -934,6 +984,8 @@ class Population:
         self.scaled_centroids = np.zeros((self.num_niches, centroid_cols), dtype=npfloat)
         self.scaled_lower_bounds = np.zeros(self.scaled_ndim, dtype=npfloat)
         self.scaled_upper_bounds = np.zeros(self.scaled_ndim, dtype=npfloat)
+        if self.niche_directions.shape != (self.num_niches, self.scaled_ndim):
+            self.niche_directions = np.zeros((self.num_niches, self.scaled_ndim), dtype=npfloat)
 
     def _find_scaled_centroids(self):
         """Calculates the geometric centroid of each niche in scaled space."""
@@ -992,31 +1044,38 @@ def _grow_axis0(arr: np.ndarray, new_size: int, fill_value=0) -> np.ndarray:
     return new_arr
 
 
+@njit(inline="always")
+def _dot_njit(a, b):
+    total = npfloat(0.0)
+    for k in range(a.shape[0]):
+        total += a[k] * b[k]
+    return total
+
+
 @njit
 def _find_true_extremum_njit(
     scaled_points,
     penalized_objectives,
     feasible_mask,
     noptimal_mask,
-    dim_k,
-    is_min,
+    direction,
     maximize,
     has_true,
     true_val,
     true_obj,
 ):
-    """Scans the full population for the strict true extremum among feasible n-optimal points."""
+    """Scans the full population for the strict true directional extremum among feasible n-optimal points."""
     true_gi, true_gj = -1, -1
     num_niches, pop_size, _ = scaled_points.shape
     for gi in range(num_niches):
         for gj in range(pop_size):
             if feasible_mask[gi, gj] and noptimal_mask[gi, gj]:
-                val = scaled_points[gi, gj, dim_k]
+                val = _dot_njit(scaled_points[gi, gj], direction)
                 obj = penalized_objectives[gi, gj]
                 if not has_true:
                     true_val, true_obj, true_gi, true_gj = val, obj, gi, gj
                     has_true = True
-                elif (is_min and val < true_val) or (not is_min and val > true_val):
+                elif val > true_val:
                     true_val, true_obj, true_gi, true_gj = val, obj, gi, gj
                 elif val == true_val:
                     if (maximize and obj > true_obj) or (not maximize and obj < true_obj):
@@ -1030,8 +1089,7 @@ def _find_pareto_knee_njit(
     penalized_objectives,
     feasible_mask,
     noptimal_mask,
-    dim_k,
-    is_min,
+    direction,
     maximize,
     x_ext,
     x_span,
@@ -1047,9 +1105,9 @@ def _find_pareto_knee_njit(
     for gi in range(num_niches):
         for gj in range(pop_size):
             if feasible_mask[gi, gj] and noptimal_mask[gi, gj]:
-                val = scaled_points[gi, gj, dim_k]
+                val = _dot_njit(scaled_points[gi, gj], direction)
                 obj = penalized_objectives[gi, gj]
-                x_norm = ((val - x_ext) if is_min else (x_ext - val)) / x_span
+                x_norm = (x_ext - val) / x_span
                 if x_norm < zero:
                     x_norm = zero
                 c_norm = ((c_opt - obj) if maximize else (obj - c_opt)) / c_span

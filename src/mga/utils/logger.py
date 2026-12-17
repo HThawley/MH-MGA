@@ -7,6 +7,18 @@ from os.path import exists
 from collections.abc import Collection
 
 from mga.metrics import diversity
+from mga.directions import direction_to_axis
+
+
+def _extrema_scalar_value(scaled_point: np.ndarray, direction: np.ndarray, dim_k: int) -> float:
+    """Returns coordinate value for axis-aligned extrema (backwards-compatible) or dot projection."""
+    if dim_k >= 0:
+        return float(scaled_point[dim_k])
+    return float(np.dot(scaled_point, direction))
+
+
+def _format_direction(direction: np.ndarray) -> str:
+    return ";".join(f"{float(v):.6g}" for v in direction)
 
 
 class FilePrinter:
@@ -198,7 +210,7 @@ class Logger:
         self.niche_metadata_printer = FilePrinter(
             file_name=f"{file_prefix}-niche_metadata.csv",
             save_freq=-1,  # Only writes once at the end
-            header=["niche_id", "niche_type", "dim_k", "is_min"],
+            header=["niche_id", "niche_type", "dim_k", "is_min", "direction"],
             resume=False,  # Always overwrite final results
             create_dir=create_dir,
         )
@@ -228,15 +240,16 @@ class Logger:
         extrema_data = []
         for i in range(1, population.num_niches):
             if population.niche_types[i] == 1:
-                dim_k = int(population.niche_target_dims[i])
+                direction = population.niche_directions[i]
+                dim_k, is_min = direction_to_axis(direction)
                 extrema_data.append([
                     iteration,
                     f"nopt{i}",
                     dim_k,
-                    int(population.niche_is_min[i]),
-                    population.extrema_scaled_points[i, dim_k],
-                    population.optima_scaled_points[i, dim_k],
-                    population.optima_scaled_points[0, dim_k],
+                    int(is_min),
+                    _extrema_scalar_value(population.extrema_scaled_points[i], direction, dim_k),
+                    _extrema_scalar_value(population.optima_scaled_points[i], direction, dim_k),
+                    _extrema_scalar_value(population.optima_scaled_points[0], direction, dim_k),
                     population.extrema_penalized_objectives[i],
                     population.optima_penalized_objectives[i],
                     population.optima_penalized_objectives[0],
@@ -259,20 +272,21 @@ class Logger:
             ]
             self.noptima_history_printer(noptima_hist)
 
-            extrema_hist = [
-                [
-                    iteration,
-                    f"nopt{i}",
-                    int(population.niche_target_dims[i]),
-                    int(population.niche_is_min[i]),
-                    population.extrema_scaled_points[i, int(population.niche_target_dims[i])],
-                    population.extrema_raw_objectives[i],
-                    population.extrema_violations[i] * population.violation_factor,
-                    int(population.extrema_noptimal_mask[i]),
-                ] + population.extrema_points[i].tolist()
-                for i in range(1, population.num_niches)
-                if population.niche_types[i] == 1
-            ]
+            extrema_hist = []
+            for i in range(1, population.num_niches):
+                if population.niche_types[i] == 1:
+                    direction = population.niche_directions[i]
+                    dim_k, is_min = direction_to_axis(direction)
+                    extrema_hist.append([
+                        iteration,
+                        f"nopt{i}",
+                        dim_k,
+                        int(is_min),
+                        _extrema_scalar_value(population.extrema_scaled_points[i], direction, dim_k),
+                        population.extrema_raw_objectives[i],
+                        population.extrema_violations[i] * population.violation_factor,
+                        int(population.extrema_noptimal_mask[i]),
+                    ] + population.extrema_points[i].tolist())
             if extrema_hist:
                 self.extrema_history_printer(extrema_hist)
 
@@ -296,19 +310,20 @@ class Logger:
         self.noptima_printer(final_data)
 
         # Write final identified extrema (strict extremum tie-broken by objective)
-        extrema_rows = [
-            [
-                f"nopt{i}",
-                int(population.niche_target_dims[i]),
-                int(population.niche_is_min[i]),
-                population.extrema_scaled_points[i, int(population.niche_target_dims[i])],
-                population.extrema_raw_objectives[i],
-                population.extrema_violations[i] * population.violation_factor,
-                int(population.extrema_noptimal_mask[i]),
-            ] + population.extrema_points[i].tolist()
-            for i in range(1, population.num_niches)
-            if population.niche_types[i] == 1
-        ]
+        extrema_rows = []
+        for i in range(1, population.num_niches):
+            if population.niche_types[i] == 1:
+                direction = population.niche_directions[i]
+                dim_k, is_min = direction_to_axis(direction)
+                extrema_rows.append([
+                    f"nopt{i}",
+                    dim_k,
+                    int(is_min),
+                    _extrema_scalar_value(population.extrema_scaled_points[i], direction, dim_k),
+                    population.extrema_raw_objectives[i],
+                    population.extrema_violations[i] * population.violation_factor,
+                    int(population.extrema_noptimal_mask[i]),
+                ] + population.extrema_points[i].tolist())
         if extrema_rows:
             self.extrema_results_printer(extrema_rows)
 
@@ -317,15 +332,26 @@ class Logger:
         if pareto_rows:
             self.pareto_fronts_printer(pareto_rows)
 
-        metadata_rows = [
-            [
-                f"nopt{i}" if i > 0 else "optimum",
-                _NICHE_TYPE_NAMES.get(int(population.niche_types[i]), "unknown"),
-                int(population.niche_target_dims[i]) if population.niche_types[i] == 1 else "",
-                int(population.niche_is_min[i]) if population.niche_types[i] == 1 else "",
-            ]
-            for i in range(population.num_niches)
-        ]
+        metadata_rows = []
+        for i in range(population.num_niches):
+            if population.niche_types[i] == 1:
+                direction = population.niche_directions[i]
+                dim_k, is_min = direction_to_axis(direction)
+                metadata_rows.append([
+                    f"nopt{i}",
+                    _NICHE_TYPE_NAMES.get(int(population.niche_types[i]), "unknown"),
+                    dim_k,
+                    int(is_min),
+                    _format_direction(direction),
+                ])
+            else:
+                metadata_rows.append([
+                    f"nopt{i}" if i > 0 else "optimum",
+                    _NICHE_TYPE_NAMES.get(int(population.niche_types[i]), "unknown"),
+                    "",
+                    "",
+                    "",
+                ])
         self.niche_metadata_printer(metadata_rows)
 
         # Flush all remaining data in buffers
@@ -374,12 +400,14 @@ def _extract_pareto_front_rows(population) -> list[list]:
     for i in range(1, population.num_niches):
         if population.niche_types[i] != 1:
             continue
-        dim_k = int(population.niche_target_dims[i])
-        is_min = bool(population.niche_is_min[i])
+        direction = population.niche_directions[i]
+        dim_k, is_min = direction_to_axis(direction)
 
+        pop_proj = pop_scaled @ direction if len(pop_gi) > 0 else np.empty(0, dtype=float)
         candidates = [
             (
-                float(pop_scaled[idx, dim_k]),
+                float(pop_proj[idx]),
+                _extrema_scalar_value(pop_scaled[idx], direction, dim_k),
                 float(pop_obj[idx]),
                 float(pop_raw[idx]),
                 float(pop_pen[idx]),
@@ -389,7 +417,8 @@ def _extract_pareto_front_rows(population) -> list[list]:
         ]
         if population.optima_noptimal_mask[0] and population.optima_violations[0] == 0.0:
             candidates.append((
-                float(population.optima_scaled_points[0, dim_k]),
+                float(np.dot(population.optima_scaled_points[0], direction)),
+                _extrema_scalar_value(population.optima_scaled_points[0], direction, dim_k),
                 float(population.optima_penalized_objectives[0]),
                 float(population.optima_raw_objectives[0]),
                 float(population.optima_violations[0] * population.violation_factor),
@@ -397,7 +426,8 @@ def _extract_pareto_front_rows(population) -> list[list]:
             ))
         if population.extrema_noptimal_mask[i]:
             candidates.append((
-                float(population.extrema_scaled_points[i, dim_k]),
+                float(np.dot(population.extrema_scaled_points[i], direction)),
+                _extrema_scalar_value(population.extrema_scaled_points[i], direction, dim_k),
                 float(population.extrema_penalized_objectives[i]),
                 float(population.extrema_raw_objectives[i]),
                 float(population.extrema_violations[i] * population.violation_factor),
@@ -405,7 +435,8 @@ def _extract_pareto_front_rows(population) -> list[list]:
             ))
         if population.optima_noptimal_mask[i]:
             candidates.append((
-                float(population.optima_scaled_points[i, dim_k]),
+                float(np.dot(population.optima_scaled_points[i], direction)),
+                _extrema_scalar_value(population.optima_scaled_points[i], direction, dim_k),
                 float(population.optima_penalized_objectives[i]),
                 float(population.optima_raw_objectives[i]),
                 float(population.optima_violations[i] * population.violation_factor),
@@ -417,18 +448,18 @@ def _extract_pareto_front_rows(population) -> list[list]:
 
         candidates.sort(
             key=lambda c: (
-                c[0] if is_min else -c[0],
-                -c[1] if population.maximize else c[1],
+                -c[0],
+                -c[2] if population.maximize else c[2],
             )
         )
-        ext_val = float(population.extrema_scaled_points[i, dim_k])
+        ext_val = _extrema_scalar_value(population.extrema_scaled_points[i], direction, dim_k)
         ext_obj = float(population.extrema_penalized_objectives[i])
-        knee_val = float(population.optima_scaled_points[i, dim_k])
+        knee_val = _extrema_scalar_value(population.optima_scaled_points[i], direction, dim_k)
         knee_obj = float(population.optima_penalized_objectives[i])
 
         best_c_key = np.inf
         front_idx = 0
-        for x_val, obj_val, raw_val, pen_val, pt in candidates:
+        for _, x_val, obj_val, raw_val, pen_val, pt in candidates:
             c_key = -obj_val if population.maximize else obj_val
             if c_key < best_c_key:
                 best_c_key = c_key
