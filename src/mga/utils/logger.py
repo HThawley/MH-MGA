@@ -35,6 +35,7 @@ class FilePrinter:
         header: Collection[str] = None,
         resume: bool = False,
         create_dir: bool = True,
+        overwrite: bool = False,
     ):
         """
         Initializes the FilePrinter.
@@ -45,6 +46,7 @@ class FilePrinter:
         self.header = header
         self.resume = resume
         self.create_dir = create_dir
+        self.overwrite = overwrite or (save_freq < 0 and not resume)
         self._initialized = False
         self.call_count = 0
         self.buffer = []
@@ -80,17 +82,39 @@ class FilePrinter:
             if exists(self.temp_file_path):
                 remove(self.temp_file_path)
 
+    def _write_fresh(self):
+        """
+        Writes header and buffered data to a temporary file and replaces the target file.
+        """
+        p = Path(self.file_name)
+        if self.create_dir:
+            p.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with open(self.temp_file_path, "w", newline="") as f:
+                csv_writer = writer(f)
+                if self.header is not None:
+                    csv_writer.writerow(self.header)
+                csv_writer.writerows(self.buffer)
+            copyfile(self.temp_file_path, self.file_name)
+        finally:
+            if exists(self.temp_file_path):
+                remove(self.temp_file_path)
+
     def _flush(self):
         """
         Writes any buffered data to the file.
         """
         if self.buffer:
             print("\rWriting logs to disk... Do not interrupt.", end="")
-            if not self._initialized:
-                if not self.resume or not exists(self.file_name):
-                    self._create_file(self.header, self.create_dir)
+            if self.overwrite:
+                self._write_fresh()
                 self._initialized = True
-            self._copy_and_replace()
+            else:
+                if not self._initialized:
+                    if not self.resume or not exists(self.file_name):
+                        self._create_file(self.header, self.create_dir)
+                    self._initialized = True
+                self._copy_and_replace()
             print("\r" + " " * 50, end="\r")
             self.buffer = []
 
